@@ -1,0 +1,49 @@
+services:
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    container_name: dist-server
+    ports:
+      - "8888:8888"
+    environment:
+      - NUM_WORKERS=2
+      - SERVER_PORT=8888
+    command: ["python", "main.py", "--role", "server",
+              "--num-workers", "${NUM_WORKERS:-2}",
+              "--server-port", "${SERVER_PORT:-8888}"]
+    volumes:
+      - cifar_data:/app/data
+
+  worker0:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: dist-worker-0
+    depends_on:
+      - server
+    environment:
+      - WORKER_ID=0
+      - NUM_WORKERS=2
+      - SERVER_HOST=server
+      - SERVER_PORT=8888
+    volumes:
+      - cifar_data:/app/data
+
+  worker1:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: dist-worker-1
+    depends_on:
+      - server
+    environment:
+      - WORKER_ID=1
+      - NUM_WORKERS=2
+      - SERVER_HOST=server
+      - SERVER_PORT=8888
+    volumes:
+      - cifar_data:/app/data
+
+volumes:
+  cifar_data:

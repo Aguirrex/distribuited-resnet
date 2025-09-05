@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.swp
+.python-version
+.venv/
+env/
+venv/
+build/
+dist/
+.git/
+.gitignore
