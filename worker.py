@@ -13,13 +13,14 @@ from utils.messaging import send_message, receive_message
 from resnet import Resnet
 from basic_block import BasicBlock
 
+
 class DistributedWorker:
     def __init__(
         self,
         worker_id: int,
         server_host: str = "0.0.0.0",
         server_port: int = 8888,
-        batch_size: int = 64,
+        batch_size: int = 128,
         data_partition_start: int = 0,
         data_partition_end: int = None,
     ):
@@ -33,7 +34,11 @@ class DistributedWorker:
         self.data_partition_end = data_partition_end
 
         # Model and training components
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+        self.device = torch.device(
+            "cuda"
+            if torch.cuda.is_available()
+            else "mps" if torch.backends.mps.is_available() else "cpu"
+        )
         self.local_model = Resnet(BasicBlock, [5, 5, 5])
         self.local_model.to(self.device)
         self.criterion = nn.CrossEntropyLoss()
@@ -51,13 +56,15 @@ class DistributedWorker:
 
     def connect_to_server(self):
         max_retries = 10
-        retry_delay = 2 # Seconds
+        retry_delay = 2  # Seconds
 
         for attempt in range(max_retries):
             try:
                 self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 self.socket.connect((self.server_host, self.server_port))
-                self.logger.info(f"Successfully connected to server {self.server_host}:{self.server_port}")
+                self.logger.info(
+                    f"Successfully connected to server {self.server_host}:{self.server_port}"
+                )
                 break
 
             except Exception as e:
@@ -71,53 +78,53 @@ class DistributedWorker:
 
         # Register with server
         register_message = DistributedMessage(
-            MessageType.WORKER_REGISTER,
-            self.worker_id
+            MessageType.WORKER_REGISTER, self.worker_id
         )
-        
+
         send_message(self.socket, pickle.dumps(register_message))
 
         self.receive_parameters()
 
-        self.logger.info(f"Worker {self.worker_id} connected to parameter server at {self.server_host}:{self.server_port}")
+        self.logger.info(
+            f"Worker {self.worker_id} connected to parameter server at {self.server_host}:{self.server_port}"
+        )
 
-    
     def load_data_partition(self):
         mean = (0.4914, 0.4822, 0.4465)
-        std  = (0.2470, 0.2435, 0.2616)        
+        std = (0.2470, 0.2435, 0.2616)
 
         # Data preprocessing
-        transform = transforms.Compose([
-            transforms.RandomHorizontalFlip(),
-            transforms.RandomCrop(32, padding=4),
-            transforms.ToTensor(),
-            transforms.Normalize(mean, std),
-        ])
+        transform = transforms.Compose(
+            [
+                transforms.RandomHorizontalFlip(),
+                transforms.RandomCrop(32, padding=4),
+                transforms.ToTensor(),
+                transforms.Normalize(mean, std),
+            ]
+        )
 
         # Load full dataset
         full_dataset = torchvision.datasets.CIFAR10(
-            root="./data",
-            train=True,
-            download=True,
-            transform=transform
+            root="./data", train=True, download=True, transform=transform
         )
 
         # Create partition
         if self.data_partition_end is None:
             self.data_partition_end = len(full_dataset)
 
-        partition_indices = (list(range(self.data_partition_start, self.data_partition_end)))
+        partition_indices = list(
+            range(self.data_partition_start, self.data_partition_end)
+        )
         self.dataset = torch.utils.data.Subset(full_dataset, partition_indices)
 
         self.data_loader = torch.utils.data.DataLoader(
-            self.dataset,
-            batch_size=self.batch_size,
-            shuffle=True,
-            num_workers=2
+            self.dataset, batch_size=self.batch_size, shuffle=True, num_workers=2
         )
 
         self.logger.info(f"Worker {self.worker_id} loaded {len(self.dataset)} samples")
-        self.logger.info(f"Data partition: [{self.data_partition_start}:{self.data_partition_end}]")
+        self.logger.info(
+            f"Data partition: [{self.data_partition_start}:{self.data_partition_end}]"
+        )
 
     def train_epoch(self):
 
@@ -178,53 +185,76 @@ class DistributedWorker:
         avg_loss = total_loss / num_batches
         return avg_loss, epoch_time
 
-    def send_gradients(self, gradients: Dict[str, torch.Tensor], batch_size: int):
+    def get_batchnorm_buffers(self):
+        """Extract batchnorm running mean and var"""
+        buffers = {}
+        for name, buffer in self.local_model.named_buffers():
+            if (
+                "running_mean" in name
+                or "running_var" in name
+                or "num_batches_tracked" in name
+            ):
+                buffers[name] = buffer.detach().cpu()
+        return buffers
+
+    def send_gradients(
+        self,
+        gradients: Dict[str, torch.Tensor],
+        batch_size: int,
+    ):
 
         message = DistributedMessage(
             MessageType.GRADIENT_PUSH,
             self.worker_id,
             data={
-                'gradients': gradients,
-                'batch_size': batch_size
-            }
+                "gradients": gradients,
+                "batch_size": batch_size,
+                "batchnorm_buffers": self.get_batchnorm_buffers(),
+            },
         )
-        
+
         send_message(self.socket, pickle.dumps(message))
-    
+
     def receive_parameters(self):
         """Receive updated parameters from parameter server"""
         message_data = receive_message(self.socket, self.logger)
         if message_data:
             message = pickle.loads(message_data)
-            model_state = message.data['model_state']
-            self.local_model.load_state_dict(model_state)
-    
+            model_state = message.data["model_state"]
+            self.local_model.load_state_dict(model_state, strict=False) # strict False to allow missing keys (batchnorm buffers)
+
     def train(self, num_epochs=5):
         """Main training loop"""
         self.logger.info(f"Starting training for {num_epochs} epochs...")
-        
+
         for epoch in range(num_epochs):
             self.logger.info(f"Epoch [{epoch+1}/{num_epochs}]")
-            
+
             avg_loss, epoch_time = self.train_epoch()
-            
-            self.logger.info(f"Epoch {epoch+1} completed - Loss: {avg_loss:.4f}, Time: {epoch_time:.2f}s")
-        
+
+            self.logger.info(
+                f"Epoch {epoch+1} completed - Loss: {avg_loss:.4f}, Time: {epoch_time:.2f}s"
+            )
+
         # Notify server of completion
-        complete_message = DistributedMessage(MessageType.TRAINING_COMPLETE, self.worker_id)
+        complete_message = DistributedMessage(
+            MessageType.TRAINING_COMPLETE, self.worker_id
+        )
         send_message(self.socket, pickle.dumps(complete_message))
-        
+
         self.print_performance_summary()
-    
+
     def print_performance_summary(self):
         """Print worker performance statistics"""
         if self.communication_times and self.computation_times:
-            avg_comm_time = sum(self.communication_times) / len(self.communication_times)
+            avg_comm_time = sum(self.communication_times) / len(
+                self.communication_times
+            )
             avg_comp_time = sum(self.computation_times) / len(self.computation_times)
             avg_epoch_time = sum(self.epoch_times) / len(self.epoch_times)
-            
+
             comm_percentage = (avg_comm_time / (avg_comm_time + avg_comp_time)) * 100
-            
+
             print(f"\nWorker {self.worker_id} Performance Summary:")
             print(f"  Data partition size: {len(self.dataset)} samples")
             print(f"  Average epoch time: {avg_epoch_time:.2f}s")
@@ -233,17 +263,23 @@ class DistributedWorker:
             print(f"  Communication overhead: {comm_percentage:.1f}%")
             print(f"  Total batches processed: {len(self.computation_times)}")
 
-def start_worker(worker_id, server_host='localhost', server_port=8888, 
-                data_partition_start=0, data_partition_end=None):
+
+def start_worker(
+    worker_id,
+    server_host="localhost",
+    server_port=8888,
+    data_partition_start=0,
+    data_partition_end=None,
+):
     """Start a worker node"""
     worker = DistributedWorker(
         worker_id=worker_id,
-        server_host=server_host, 
+        server_host=server_host,
         server_port=server_port,
         data_partition_start=data_partition_start,
-        data_partition_end=data_partition_end
+        data_partition_end=data_partition_end,
     )
-    
+
     try:
         worker.connect_to_server()
         worker.load_data_partition()
