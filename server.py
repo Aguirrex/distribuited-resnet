@@ -20,13 +20,15 @@ from utils.messaging import send_message, receive_message
 
 
 class ParameterServer:
-    def __init__(self, host="0.0.0.0", port=8888, num_workers=2):
+    def __init__(self, host="localhost", port=8888, num_workers=2):
         self.host = host
         self.port = port
         self.num_workers = num_workers
         self.registered_workers = set()
         self.worker_sockets = {}
         self.worker_threads = []
+        self.workers_finished = 0
+        self.should_shutdown = False  # New flag to indicate server shutdown
 
         # Global model state
         self.device = torch.device(
@@ -99,29 +101,50 @@ class ParameterServer:
 
         # Accept worker connections
         while len(self.registered_workers) < self.num_workers:
-            client_socket, address = self.server_socket.accept()
-            self.logger.info(f"A new worker was connected on {address}")
+            try:
+                client_socket, address = self.server_socket.accept()
+                self.logger.info(f"A new worker was connected on {address}")
 
-            # Handle each worker in separate thread
-            worker_thread = threading.Thread(
-                target=self.handle_worker, args=(client_socket, address)
-            )
-            worker_thread.start()
-            self.worker_threads.append(worker_thread)
+                # Handle each worker in separate thread
+                worker_thread = threading.Thread(
+                    target=self.handle_worker, args=(client_socket, address)
+                )
+                worker_thread.start()
+                self.worker_threads.append(worker_thread)
+            except Exception as e:
+                self.logger.error(f"Error accepting connection: {e}")
+                break
 
-        for t in self.worker_threads:
-            t.join()
+        try:
+            # Wait for all workers to complete their training
+            self.logger.info("Waiting for all workers to complete training...")
+            while not self.should_shutdown:
+                with self.lock:
+                    if self.workers_finished >= self.num_workers:
+                        self.should_shutdown = True
+                        self.logger.info("All workers have completed their training, shutting down server.")
+                        break
 
-        self.logger.info("All workers have completed their training.")
-        self.logger.info("--- FINAL MODEL EVALUATION ---")
-        self.evaluate_model()
-        self.print_performance_summary()
+            # Close the server socket to stop accepting new connections
+            self.logger.info("Closing server socket...")
+            self.server_socket.close()
+            
+            # Join worker threads
+            self.logger.info("Joining worker threads...")
+            for t in self.worker_threads:
+                t.join()  # Reduce timeout to avoid long waits
+
+        finally:
+            self.logger.info("Running final model evaluation...")
+            self.evaluate_model()
+            self.print_performance_summary()
+            self.logger.info("Server shutdown complete.")
 
     def handle_worker(self, client_socket, address):
         """Handle communication with a specific worker"""
         worker_id = None
         try:
-            while True:
+            while not self.should_shutdown:
                 # Receive message
                 message_data = receive_message(client_socket, self.logger)
                 if not message_data:
@@ -146,6 +169,10 @@ class ParameterServer:
 
                 elif message.msg_type == MessageType.TRAINING_COMPLETE:
                     self.logger.info(f"Worker {worker_id} completed training")
+                    with self.lock:
+                        self.workers_finished += 1
+                        if self.workers_finished >= self.num_workers:
+                            self.should_shutdown = True
                     break
 
         except Exception as e:
@@ -156,6 +183,7 @@ class ParameterServer:
                 if worker_id in self.worker_sockets:
                     del self.worker_sockets[worker_id]
             client_socket.close()
+            self.logger.info(f"Worker handler thread for worker {worker_id} exiting")
 
     def handle_gradient_push(self, message):
         """Handle gradient updates from workers (synchronous approach)"""

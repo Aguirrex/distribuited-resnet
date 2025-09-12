@@ -18,7 +18,7 @@ class DistributedWorker:
     def __init__(
         self,
         worker_id: int,
-        server_host: str = "0.0.0.0",
+        server_host: str = "localhost",
         server_port: int = 8888,
         batch_size: int = 128,
         data_partition_start: int = 0,
@@ -283,7 +283,7 @@ def start_worker(
     try:
         worker.connect_to_server()
         worker.load_data_partition()
-        worker.train(num_epochs=5)
+        worker.train(num_epochs=1)
     except KeyboardInterrupt:
         print(f"\nShutting down worker {worker_id}...")
     except Exception as e:

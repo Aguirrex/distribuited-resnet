@@ -1,7 +1,5 @@
 probar con misma cantidad de batch size
 
-32 en 4 y uno en 128
-
 pruebas en notebook sin eval y comparacion justa (tambien con uso de gpu)
 
 que no se especifique cuantos workers van a ser, simplemente que automaticamente se distribuya el tamaño, es posible?
