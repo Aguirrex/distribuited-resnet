@@ -22,6 +22,9 @@ from utils.messaging import send_message, receive_message
 
 class ParameterServer:
     def __init__(self, host="localhost", port=8888, num_workers=2):
+
+        self.start_time = None
+        self.end_time = None
         self.host = host
         self.port = port
         self.num_workers = num_workers
@@ -30,6 +33,8 @@ class ParameterServer:
         self.worker_threads = []
         self.workers_finished = 0
         self.should_shutdown = False  # New flag to indicate server shutdown
+        self.all_workers_done = threading.Event()
+
 
         # Global model state
         self.device = torch.device(
@@ -105,30 +110,31 @@ class ParameterServer:
         self.logger.info(f"Parameter server listening on {self.host}:{self.port}")
 
         # Accept worker connections
-        while len(self.registered_workers) < self.num_workers:
+        self.server_socket.settimeout(0.5) 
+        while True:
+            with self.lock:
+                if len(self.registered_workers) >= self.num_workers:
+                    break
+
             try:
                 client_socket, address = self.server_socket.accept()
+                client_socket.settimeout(None)
                 self.logger.info(f"A new worker was connected on {address}")
-
+                
                 # Handle each worker in separate thread
                 worker_thread = threading.Thread(
                     target=self.handle_worker, args=(client_socket, address)
                 )
                 worker_thread.start()
                 self.worker_threads.append(worker_thread)
-            except Exception as e:
-                self.logger.error(f"Error accepting connection: {e}")
-                break
+            except socket.timeout:
+                continue  # Retry accepting connections
 
+        self.start_time = time.time()
+        self.logger.info("All expected workers have connected. Starting training...")
         try:
             # Wait for all workers to complete their training
-            self.logger.info("Waiting for all workers to complete training...")
-            while not self.should_shutdown:
-                with self.lock:
-                    if self.workers_finished >= self.num_workers:
-                        self.should_shutdown = True
-                        self.logger.info("All workers have completed their training, shutting down server.")
-                        break
+            self.all_workers_done.wait()
 
             # Close the server socket to stop accepting new connections
             self.logger.info("Closing server socket...")
@@ -157,12 +163,14 @@ class ParameterServer:
 
                 message = pickle.loads(message_data)
 
+                # self.logger.info(f"haciendo algo: {message.msg_type}, {message.worker_id}")
+
                 if message.msg_type == MessageType.WORKER_REGISTER:
                     worker_id = message.worker_id
-                    self.registered_workers.add(worker_id)
-                    self.worker_sockets[worker_id] = client_socket
-                    self.logger.info(f"Worker {worker_id} registered")
-
+                    with self.lock:
+                        self.registered_workers.add(worker_id)
+                        self.worker_sockets[worker_id] = client_socket
+                        
                     # Send initial model parameters
                     self.send_parameters_to_worker(client_socket)
 
@@ -177,16 +185,23 @@ class ParameterServer:
                     with self.lock:
                         self.workers_finished += 1
                         if self.workers_finished >= self.num_workers:
+                            self.logger.info("All workers have completed training, preparing to shut down server.")
+                            # Capture total training time -------
+                            self.end_time = time.time()
+                            self.total_training_time = self.end_time - self.start_time
+                            self.logger.info(f"Total training time: {self.total_training_time}s")
+                            # -----------------------------------
                             self.should_shutdown = True
+                            self.all_workers_done.set()
                     break
 
         except Exception as e:
             self.logger.error(f"Error handling worker {worker_id}: {e}")
         finally:
-            if worker_id is not None and worker_id in self.registered_workers:
-                self.registered_workers.remove(worker_id)
-                if worker_id in self.worker_sockets:
-                    del self.worker_sockets[worker_id]
+            with self.lock:
+                if worker_id in self.registered_workers:
+                    self.registered_workers.remove(worker_id)
+                self.worker_sockets.pop(worker_id, None)
             client_socket.close()
             self.logger.info(f"Worker handler thread for worker {worker_id} exiting")
     
