@@ -51,6 +51,11 @@ class ParameterServer:
         dataset_size = 50000
         updates_per_epoch = (dataset_size // num_workers) // batch_size
         total_updates = total_epochs * updates_per_epoch
+        
+        # Add tracking for updates within the current epoch
+        self.updates_per_epoch = updates_per_epoch
+        self.current_epoch_updates = 0
+        self.current_epoch = 0
 
         self.scheduler = optim.lr_scheduler.CosineAnnealingLR(
             self.optimizer, T_max=total_updates
@@ -66,6 +71,21 @@ class ParameterServer:
         # Performance tracking
         self.round_times = []
         self.eval_history = []
+        
+        # Detailed profiling metrics
+        self.profiling = {
+            'gradient_processing': [],
+            'gradient_aggregation': [],
+            'optimizer_step': [],
+            'scheduler_step': [],
+            'bn_buffer_aggregation': [],
+            'parameter_flattening': [],
+            'parameter_broadcasting': [],
+            'model_evaluation': [],
+            'parameter_serialization': [],
+            'round_total': [],
+            'worker_wait': [], # Time waiting for workers' gradients
+        }
 
         # Setup logging
         logging.basicConfig(level=logging.INFO)
@@ -144,7 +164,7 @@ class ParameterServer:
 
         finally:
             self.logger.info("Running final model evaluation...")
-            self.evaluate_model()
+            # self.evaluate_model()
             self.print_performance_summary()
             self.logger.info("Server shutdown complete.")
 
@@ -198,14 +218,22 @@ class ParameterServer:
             self.logger.info(f"Worker handler thread for worker {worker_id} exiting")
     
     def _flatten_model_parameters_cpu(self) -> torch.Tensor:
+        start_time = time.time()
+        
         flats = []
         for params in self.global_model.parameters():
             flats.append(params.detach().cpu().view(-1).to(dtype=torch.float32))
         if not flats:
             return torch.empty(0, dtype=torch.float32)
-        return torch.cat(flats, dim=0).contiguous()
+        result = torch.cat(flats, dim=0).contiguous()
+        
+        flatten_time = time.time() - start_time
+        self.profiling['parameter_flattening'].append(flatten_time)
+        return result
 
     def _broadcast_updated_parameters_flat(self):
+        broadcast_start = time.time()
+        
         flat = self._flatten_model_parameters_cpu()
         payload_bytes = flat.numpy().tobytes()
         message = DistributedMessage(
@@ -229,16 +257,23 @@ class ParameterServer:
             threads.append(t)
         for t in threads:
             t.join()
+            
+        broadcast_time = time.time() - broadcast_start
+        self.profiling['parameter_broadcasting'].append(broadcast_time)
 
     def _handle_gradient_push(self, message):
-
+        # Start timing the full round
+        round_start = time.time()
+        
         """Fast path: gradients in a single binary buffer (flat)"""
         worker_id = message.worker_id
         grad_bytes = message.data["grad_flat"]
         numel = int(message.data["numel"])
         batch_size = int(message.data.get("batch_size", 0))
         batch_norm_buffers = message.data.get("batchnorm_buffers", None)
-
+        
+        # Initial processing of gradient message
+        proc_start = time.time()
         # Store under lock as little as possible
         with self.lock:
             self.gradients_received[worker_id] = grad_bytes
@@ -254,10 +289,15 @@ class ParameterServer:
                 batch_size_snapshot = dict(self.batch_sizes_received)
                 self.gradients_received.clear()
                 self.batch_sizes_received.clear()
+                wait_time = 0  # No waiting needed, all workers' gradients are available
             else:
+                # Record how long we waited for workers
+                wait_start = time.time()
+                self.profiling['gradient_processing'].append(time.time() - proc_start)
                 return  # wait for more workers
-
+        
         # Aggregation outside of lock
+        agg_start = time.time()
         total_samples = max(1, sum(batch_size_snapshot.values()))
         agg = torch.zeros(numel, dtype=torch.float32)
         for current_worker_id, gradient_buffer in flat_snapshot.items():
@@ -265,8 +305,11 @@ class ParameterServer:
             t = torch.from_numpy(arr)  # CPU
             w = float(batch_size_snapshot.get(current_worker_id, 0)) / float(total_samples)
             agg.add_(t, alpha=w)
+        agg_time = time.time() - agg_start
+        self.profiling['gradient_aggregation'].append(agg_time)
 
         # Apply aggregated gradient
+        opt_start = time.time()
         self.optimizer.zero_grad()
         offset = 0
         for p in self.global_model.parameters():
@@ -275,15 +318,36 @@ class ParameterServer:
             offset += n
 
         self.optimizer.step()
+        opt_time = time.time() - opt_start
+        self.profiling['optimizer_step'].append(opt_time)
+        
+        scheduler_start = time.time()
         self.scheduler.step()
+        scheduler_time = time.time() - scheduler_start
+        self.profiling['scheduler_step'].append(scheduler_time)
+        
+        bn_start = time.time()
         self._aggregate_and_apply_bn_buffers(batch_size_snapshot) 
+        bn_time = time.time() - bn_start
+        self.profiling['bn_buffer_aggregation'].append(bn_time)
+        
         self.model_version += 1
-
-        if self.model_version % 50 == 0:
+        
+        # Update the epoch counter and evaluate at the end of each epoch
+        self.current_epoch_updates += 1
+        if self.current_epoch_updates >= self.updates_per_epoch:
+            self.logger.info(f"Epoch {self.current_epoch + 1} completed. Evaluating model...")
             self.evaluate_model()
+            self.current_epoch += 1
+            self.current_epoch_updates = 0
 
         # Broadcast new parameters (flat + parallel)
         self._broadcast_updated_parameters_flat()
+        
+        # Complete round timing
+        round_time = time.time() - round_start
+        self.round_times.append(round_time)
+        self.profiling['round_total'].append(round_time)
 
     @torch.no_grad()
     def _aggregate_and_apply_bn_buffers(self, batch_sizes=None) -> None:
@@ -355,6 +419,8 @@ class ParameterServer:
 
     def send_parameters_to_worker(self, client_socket):
         """Send current model parameters to a specific worker"""
+        serial_start = time.time()
+        
         param_state = {
             k: v
             for k, v in self.global_model.state_dict().items()
@@ -373,9 +439,14 @@ class ParameterServer:
 
         message_data = pickle.dumps(message)
         send_message(client_socket, message_data)
+        
+        serial_time = time.time() - serial_start
+        self.profiling['parameter_serialization'].append(serial_time)
 
     def evaluate_model(self):
         """Evaluate the global model on the test set"""
+        eval_start = time.time()
+        
         self.global_model.eval()
         test_loss = 0
         correct = 0
@@ -405,6 +476,9 @@ class ParameterServer:
             f"Test Loss: {avg_loss:.4f}, Accuracy: {accuracy:.2f}%"
         )
         self.global_model.train()
+        
+        eval_time = time.time() - eval_start
+        self.profiling['model_evaluation'].append(eval_time)
 
     def print_performance_summary(self):
         """Print server performance statistics"""
@@ -415,6 +489,33 @@ class ParameterServer:
             print(f"  Average round time: {avg_round_time:.3f}s")
             print(f"  Min round time: {min(self.round_times):.3f}s")
             print(f"  Max round time: {max(self.round_times):.3f}s")
+            
+            # Print detailed profiling information
+            print("\nDetailed Profiling Breakdown:")
+            
+            # Process profiling data
+            profile_summary = {}
+            total_time = sum(self.round_times)
+            
+            for category, times in self.profiling.items():
+                if times:
+                    avg = sum(times) / len(times)
+                    total_cat_time = sum(times)
+                    percentage = (total_cat_time / total_time) * 100 if total_time else 0
+                    profile_summary[category] = (avg, total_cat_time, percentage)
+            
+            # Sort by total time (descending)
+            sorted_profile = sorted(profile_summary.items(), key=lambda x: x[1][1], reverse=True)
+            
+            # Print the results in a table format
+            print(f"{'Operation':<25} {'Avg Time/Round':<15} {'Total Time':<15} {'% of Total':<10}")
+            print("-" * 65)
+            for op, (avg, total, pct) in sorted_profile:
+                print(f"{op.replace('_', ' ').title():<25} {avg:.4f}s {total:.2f}s {pct:.2f}%")
+            
+            # Print total training time if available
+            if hasattr(self, 'total_training_time'):
+                print(f"\nTotal Training Time: {self.total_training_time:.2f}s")
 
         if self.eval_history:
             print("\nEvaluation History:")

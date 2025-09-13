@@ -47,6 +47,19 @@ class DistributedWorker:
         self.communication_times = []
         self.computation_times = []
         self.epoch_times = []
+        
+        # Detailed profiling
+        self.profiling = {
+            'data_loading': [],
+            'forward_pass': [],
+            'backward_pass': [],
+            'flatten_gradients': [],
+            'batchnorm_extraction': [],
+            'send_gradient_message': [],
+            'receive_parameters': [],
+            'deserialize_parameters': [],
+            'update_model_params': [],
+        }
 
         # Setup logging
         logging.basicConfig(level=logging.INFO)
@@ -90,6 +103,8 @@ class DistributedWorker:
         )
 
     def load_data_partition(self):
+        start_time = time.time()
+        
         mean = (0.4914, 0.4822, 0.4465)
         std = (0.2470, 0.2435, 0.2616)
 
@@ -121,32 +136,44 @@ class DistributedWorker:
             self.dataset, batch_size=self.batch_size, shuffle=True, num_workers=2
         )
 
-        self.logger.info(f"Worker {self.worker_id} loaded {len(self.dataset)} samples")
+        load_time = time.time() - start_time
+        self.logger.info(f"Worker {self.worker_id} loaded {len(self.dataset)} samples in {load_time:.3f}s")
         self.logger.info(
             f"Data partition: [{self.data_partition_start}:{self.data_partition_end}]"
         )
 
     def train_epoch(self):
-
         self.local_model.train()
         epoch_start_time = time.time()
 
         total_loss = 0.0
         num_batches = 0.0
-
+        
+        batch_load_start = time.time()
+        
         for batch_idx, (inputs, targets) in enumerate(self.data_loader):
+            # Measure data loading time
+            data_load_time = time.time() - batch_load_start
+            self.profiling['data_loading'].append(data_load_time)
+            
             batch_start_time = time.time()
 
             inputs = inputs.to(self.device)
             targets = targets.to(self.device)
 
-            # Forward pass
+            # Forward pass timing
+            forward_start = time.time()
             outputs = self.local_model(inputs)
             loss = self.criterion(outputs, targets)
+            forward_time = time.time() - forward_start
+            self.profiling['forward_pass'].append(forward_time)
 
-            # Backward pass (compute gradients)
+            # Backward pass timing
+            backward_start = time.time()
             self.local_model.zero_grad()
             loss.backward()
+            backward_time = time.time() - backward_start
+            self.profiling['backward_pass'].append(backward_time)
 
             batch_computation_time = time.time() - batch_start_time
 
@@ -170,9 +197,15 @@ class DistributedWorker:
                 self.logger.info(
                     f"Batch [{batch_idx+1}/{len(self.data_loader)}] | "
                     f"Loss: {loss.item():.3f} | "
+                    f"Forward: {forward_time:.3f}s | "
+                    f"Backward: {backward_time:.3f}s | "
                     f"Compute: {batch_computation_time:.3f}s | "
                     f"Comm: {comm_time:.3f}s"
                 )
+                
+            # Start timing for next batch loading
+            batch_load_start = time.time()
+            
         epoch_time = time.time() - epoch_start_time
         self.epoch_times.append(epoch_time)
 
@@ -181,6 +214,8 @@ class DistributedWorker:
 
     def get_batchnorm_buffers(self):
         """Extract batchnorm running mean and var"""
+        bn_start = time.time()
+        
         buffers = {}
         for name, buffer in self.local_model.named_buffers():
             if (
@@ -189,10 +224,14 @@ class DistributedWorker:
                 or "num_batches_tracked" in name
             ):
                 buffers[name] = buffer.detach().cpu()
-        return buffers
-        
+                
+        bn_time = time.time() - bn_start
+        self.profiling['batchnorm_extraction'].append(bn_time)
+        return buffers        
     def _flatten_grads_cpu(self) -> torch.Tensor:
         """Returns all gradients as a single 1D tensor on CPU (float32)"""
+        flatten_start = time.time()
+        
         flats = []
         for p in self.local_model.parameters():
             if p.grad is None:
@@ -203,16 +242,20 @@ class DistributedWorker:
             flats.append(g)
         if not flats:
             return torch.empty(0, dtype=torch.float32)
-        return torch.cat(flats, dim=0).contiguous()
+        result = torch.cat(flats, dim=0).contiguous()
+        
+        flatten_time = time.time() - flatten_start
+        self.profiling['flatten_gradients'].append(flatten_time)
+        return result
 
     def send_gradients(
         self,
         batch_size: int,
     ):
-
         flat = self._flatten_grads_cpu()
         bn_buffers = self.get_batchnorm_buffers()
 
+        send_start = time.time()
         message = DistributedMessage(
             MessageType.GRADIENT_PUSH,
             self.worker_id,
@@ -225,15 +268,26 @@ class DistributedWorker:
             },
         )
         send_message(self.socket, pickle.dumps(message, protocol=pickle.HIGHEST_PROTOCOL))
+        send_time = time.time() - send_start
+        self.profiling['send_gradient_message'].append(send_time)
 
     def receive_parameters(self):
         """Receive updated parameters from parameter server"""
+        receive_start = time.time()
         message_data = receive_message(self.socket, self.logger)
         if not message_data:
             self.logger.error("No data received from server.")
             return
+            
+        deserialize_start = time.time()
         message = pickle.loads(message_data)
+        deserialize_time = time.time() - deserialize_start
+        self.profiling['deserialize_parameters'].append(deserialize_time)
+        
+        receive_time = time.time() - receive_start - deserialize_time
+        self.profiling['receive_parameters'].append(receive_time)
 
+        update_start = time.time()
         if "params_flat" in message.data:
             numel = int(message.data["numel"])
             arr = np.frombuffer(message.data["params_flat"], dtype=np.float32, count=numel).copy()
@@ -248,6 +302,9 @@ class DistributedWorker:
             # last version (without flat params)
             model_state = message.data["model_state"]
             self.local_model.load_state_dict(model_state, strict=False)
+            
+        update_time = time.time() - update_start
+        self.profiling['update_model_params'].append(update_time)
 
     def train(self, num_epochs=5):
         """Main training loop"""
@@ -288,6 +345,27 @@ class DistributedWorker:
             print(f"  Average communication time per batch: {avg_comm_time:.3f}s")
             print(f"  Communication overhead: {comm_percentage:.1f}%")
             print(f"  Total batches processed: {len(self.computation_times)}")
+            
+            # Print detailed profiling information
+            print("\nDetailed Profiling Breakdown:")
+            
+            # Process profiling data
+            profile_summary = {}
+            for category, times in self.profiling.items():
+                if times:
+                    avg = sum(times) / len(times)
+                    total = sum(times)
+                    percentage = (total / sum(self.epoch_times)) * 100 if self.epoch_times else 0
+                    profile_summary[category] = (avg, total, percentage)
+            
+            # Sort by total time (descending)
+            sorted_profile = sorted(profile_summary.items(), key=lambda x: x[1][1], reverse=True)
+            
+            # Print the results
+            print(f"{'Operation':<25} {'Avg Time/Batch':<15} {'Total Time':<15} {'% of Total':<10}")
+            print("-" * 65)
+            for op, (avg, total, pct) in sorted_profile:
+                print(f"{op.replace('_', ' ').title():<25} {avg:.4f}s {total:.2f}s {pct:.2f}%")
 
 
 def start_worker(
