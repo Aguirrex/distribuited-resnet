@@ -61,18 +61,13 @@ class ParameterServer:
 
         # Synchronization state
         self.lock = threading.Lock()
-        self.gradients_received = {}
         self.batch_sizes_received = {}
         self.batchnorm_buffers_received = {}
-        self.waiting_for_workers = set()
 
-        # flat gradients
-        self.flat_grads_received = {}
-        self.grad_numel = None
+        self.gradients_received = {}
 
         # Performance tracking
         self.round_times = []
-        self.communication_times = []
         self.eval_history = []
 
         # Setup logging
@@ -180,7 +175,7 @@ class ParameterServer:
                     self.send_parameters_to_worker(client_socket)
 
                 elif message.msg_type == MessageType.GRADIENT_PUSH:
-                    self.handle_gradient_push(message)
+                    self._handle_gradient_push(message)
 
                 elif message.msg_type == MessageType.PARAMETER_PULL:
                     self.send_parameters_to_worker(client_socket)
@@ -238,7 +233,7 @@ class ParameterServer:
         for t in threads:
             t.join()
 
-    def _handle_gradient_push_flat(self, message):
+    def _handle_gradient_push(self, message):
 
         """Fast path: gradients in a single binary buffer (flat)"""
         worker_id = message.worker_id
@@ -249,18 +244,18 @@ class ParameterServer:
 
         # Store under lock as little as possible
         with self.lock:
-            self.flat_grads_received[worker_id] = grad_bytes
+            self.gradients_received[worker_id] = grad_bytes
             self.batch_sizes_received[worker_id] = batch_size if batch_size else 0
             if batch_norm_buffers is not None:
                 self.batchnorm_buffers_received[worker_id] = batch_norm_buffers
 
-            ready = (len(self.flat_grads_received) >= self.num_workers)
+            ready = (len(self.gradients_received) >= self.num_workers)
             
             # Capture snapshots and clear for next round
             if ready:
-                flat_snapshot = dict(self.flat_grads_received)
+                flat_snapshot = dict(self.gradients_received)
                 batch_size_snapshot = dict(self.batch_sizes_received)
-                self.flat_grads_received.clear()
+                self.gradients_received.clear()
                 self.batch_sizes_received.clear()
             else:
                 return  # wait for more workers
@@ -292,49 +287,6 @@ class ParameterServer:
 
         # Broadcast new parameters (flat + parallel)
         self._broadcast_updated_parameters_flat()
-
-
-    def handle_gradient_push(self, message):
-        """Handle gradient updates from workers (synchronous approach)"""
-
-        if "grad_flat" in message.data:
-            self.logger.debug("Using flat gradient push handler")
-            return self._handle_gradient_push_flat(message)
-            
-        # with self.lock:
-        #     worker_id = message.worker_id
-        #     gradients = message.data["gradients"]
-        #     batch_size = message.data["batch_size"]
-        #     batchnorm_buffers = message.data["batchnorm_buffers"]
-
-        #     # Store gradients and batch size
-        #     self.gradients_received[worker_id] = gradients
-        #     self.batch_sizes_received[worker_id] = batch_size if batch_size else 0
-        #     self.batchnorm_buffers_received[worker_id] = (
-        #         batchnorm_buffers if batchnorm_buffers else {}
-        #     )
-
-        #     # Check if we've received gradients from all workers
-        #     if len(self.gradients_received) == self.num_workers:
-        #         round_start_time = time.time()
-
-        #         # Aggregate gradients (weighted by batch size)
-        #         self.aggregate_and_update_model()
-
-        #         # Clear for next round
-        #         self.gradients_received.clear()
-        #         self.batch_sizes_received.clear()
-        #         self.batchnorm_buffers_received.clear()
-        #         self.model_version += 1
-
-        #         # Send updated parameters to all workers
-        #         self.broadcast_updated_parameters()
-
-        #         round_time = time.time() - round_start_time
-        #         self.round_times.append(round_time)
-
-        #         if self.model_version % 50 == 0:
-        #             self.evaluate_model()
 
     @torch.no_grad()
     def _aggregate_and_apply_bn_buffers(self, batch_sizes=None) -> None:
@@ -379,18 +331,17 @@ class ParameterServer:
             for worker_id, worker_buffers in self.batchnorm_buffers_received.items():
                 local_val = worker_buffers.get(buffer_name)
 
-                # self.logger.info(f"local_val for worker {worker_id}, buffer {buffer_name}: {local_val}")
                 if local_val is None:
                     continue
-                #weight logger
+
                 weight = float(batch_sizes_to_use.get(worker_id, 0)) / float(
                     total_batch_samples
                 )
-                # self.logger.info(f"weight for worker {worker_id}, buffer {buffer_name}: {weight}")
+
                 contribution = (
                     local_val.to(self.device).to(dtype=global_buffer.dtype) * weight
                 )
-                # self.logger.info(f"contribution for worker {worker_id}, buffer {buffer_name}: {contribution}")
+
                 weighted_sum = (
                     contribution
                     if weighted_sum is None
@@ -404,75 +355,6 @@ class ParameterServer:
                         f"got {tuple(weighted_sum.shape)} vs model {tuple(global_buffer.shape)}"
                     )
                 global_buffer.copy_(weighted_sum)
-
-    # def aggregate_and_update_model(self):
-    #     """Aggregate gradients from all workers and update global model"""
-    #     total_samples = sum(self.batch_sizes_received.values())
-
-    #     # Initialize aggregated gradients
-    #     aggregated_gradients = {}
-
-    #     # Get parameter names from the first worker's gradients
-    #     first_worker_id = next(iter(self.gradients_received.keys()))
-    #     param_names = list(self.gradients_received[first_worker_id].keys())
-
-    #     # Aggregate gradients (weighted average by batch size)
-    #     for param_name in param_names:
-    #         weighted_sum = torch.zeros_like(
-    #             self.gradients_received[first_worker_id][param_name]
-    #         )
-
-    #         for worker_id, gradients in list(self.gradients_received.items()):
-    #             weight = self.batch_sizes_received[worker_id] / total_samples
-    #             weighted_sum += gradients[param_name] * weight
-
-    #         aggregated_gradients[param_name] = weighted_sum
-
-    #     # Apply aggregated gradients to global model
-    #     self.optimizer.zero_grad()
-
-    #     # Set gradients manually
-    #     for name, param in self.global_model.named_parameters():
-    #         if name in aggregated_gradients:
-    #             param.grad = aggregated_gradients[name].to(self.device)
-
-    #     # Update model parameters
-    #     self.optimizer.step()
-    #     self.scheduler.step()
-
-    #     # Update BatchNorm running stats with averaged buffers
-    #     self._aggregate_and_apply_bn_buffers()
-
-    #     if self.model_version % 100 == 0:
-    #         current_lr = self.optimizer.param_groups[0]["lr"]
-    #         self.logger.info(f"Update #{self.model_version}: LR = {current_lr:.6f}")
-
-    # def broadcast_updated_parameters(self):
-    #     """Send updated model parameters to all registered workers"""
-    #     param_state = {
-    #         k: v
-    #         for k, v in self.global_model.state_dict().items()
-    #         if not (
-    #             k.endswith("num_batches_tracked")
-    #             or k.endswith("running_mean")
-    #             or k.endswith("running_var")
-    #         )
-    #     }
-    #     message = DistributedMessage(
-    #         MessageType.PARAMETER_PULL,
-    #         worker_id=-1,  # Server message
-    #         data={"model_state": param_state, "version": self.model_version},
-    #     )
-
-    #     message_data = pickle.dumps(message)
-
-    #     for worker_id, worker_socket in list(self.worker_sockets.items()):
-    #         try:
-    #             send_message(worker_socket, message_data)
-    #         except Exception as e:
-    #             self.logger.error(
-    #                 f"Failed to send parameters to worker {worker_id}: {e}"
-    #             )
 
     def send_parameters_to_worker(self, client_socket):
         """Send current model parameters to a specific worker"""
