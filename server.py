@@ -30,6 +30,11 @@ class ParameterServer:
         self.workers_finished = 0
         self.should_shutdown = False  # New flag to indicate server shutdown
 
+        self.all_workers_done = threading.Event()
+
+        self.start_time = None
+        self.end_time = None
+
         # Global model state
         self.device = torch.device(
             "cuda"
@@ -100,7 +105,13 @@ class ParameterServer:
         self.logger.info(f"Parameter server listening on {self.host}:{self.port}")
 
         # Accept worker connections
-        while len(self.registered_workers) < self.num_workers:
+        #timer
+        self.server_socket.settimeout(1)
+        while True:
+            if len(self.registered_workers) >= self.num_workers:
+                self.start_time = time.time()
+                break
+
             try:
                 client_socket, address = self.server_socket.accept()
                 self.logger.info(f"A new worker was connected on {address}")
@@ -111,19 +122,16 @@ class ParameterServer:
                 )
                 worker_thread.start()
                 self.worker_threads.append(worker_thread)
-            except Exception as e:
-                self.logger.error(f"Error accepting connection: {e}")
-                break
+            except socket.timeout:
+                continue
 
         try:
             # Wait for all workers to complete their training
             self.logger.info("Waiting for all workers to complete training...")
-            while not self.should_shutdown:
-                with self.lock:
-                    if self.workers_finished >= self.num_workers:
-                        self.should_shutdown = True
-                        self.logger.info("All workers have completed their training, shutting down server.")
-                        break
+            self.all_workers_done.wait()
+            self.end_time = time.time()
+            total_time = self.end_time - self.start_time
+            self.logger.info(f"All workers completed training in {total_time:.2f} seconds")
 
             # Close the server socket to stop accepting new connections
             self.logger.info("Closing server socket...")
@@ -172,6 +180,7 @@ class ParameterServer:
                     with self.lock:
                         self.workers_finished += 1
                         if self.workers_finished >= self.num_workers:
+                            self.all_workers_done.set()
                             self.should_shutdown = True
                     break
 
@@ -318,10 +327,6 @@ class ParameterServer:
 
         # Update BatchNorm running stats with averaged buffers
         self._aggregate_and_apply_bn_buffers()
-
-        if self.model_version % 100 == 0:
-            current_lr = self.optimizer.param_groups[0]["lr"]
-            self.logger.info(f"Update #{self.model_version}: LR = {current_lr:.6f}")
 
     def broadcast_updated_parameters(self):
         """Send updated model parameters to all registered workers"""
