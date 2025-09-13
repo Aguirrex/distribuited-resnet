@@ -114,6 +114,7 @@ class ParameterServer:
         while True:
             with self.lock:
                 if len(self.registered_workers) >= self.num_workers:
+                    self.start_time = time.time()
                     break
 
             try:
@@ -130,11 +131,15 @@ class ParameterServer:
             except socket.timeout:
                 continue  # Retry accepting connections
 
-        self.start_time = time.time()
         self.logger.info("All expected workers have connected. Starting training...")
         try:
             # Wait for all workers to complete their training
             self.all_workers_done.wait()
+            # Capture total training time -------
+            self.end_time = time.time()
+            self.total_training_time = self.end_time - self.start_time
+            self.logger.info(f"Total training time: {self.total_training_time}s")
+            # -----------------------------------
 
             # Close the server socket to stop accepting new connections
             self.logger.info("Closing server socket...")
@@ -186,11 +191,6 @@ class ParameterServer:
                         self.workers_finished += 1
                         if self.workers_finished >= self.num_workers:
                             self.logger.info("All workers have completed training, preparing to shut down server.")
-                            # Capture total training time -------
-                            self.end_time = time.time()
-                            self.total_training_time = self.end_time - self.start_time
-                            self.logger.info(f"Total training time: {self.total_training_time}s")
-                            # -----------------------------------
                             self.should_shutdown = True
                             self.all_workers_done.set()
                     break
