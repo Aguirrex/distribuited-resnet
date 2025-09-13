@@ -7,6 +7,7 @@ import logging
 import socket
 import pickle
 from typing import Dict
+import numpy as np
 
 from utils import DistributedMessage, MessageType
 from utils.messaging import send_message, receive_message
@@ -148,17 +149,11 @@ class DistributedWorker:
             self.local_model.zero_grad()
             loss.backward()
 
-            # Extract gradients
-            gradients = {}
-            for name, param in self.local_model.named_parameters():
-                if param.grad is not None:
-                    gradients[name] = param.grad.cpu()
-
             batch_computation_time = time.time() - batch_start_time
 
             # Send gradients to parameter server
             comm_start_time = time.time()
-            self.send_gradients(gradients, len(inputs))
+            self.send_gradients(len(inputs))
 
             # Receive updated parameters
             self.receive_parameters()
@@ -196,32 +191,64 @@ class DistributedWorker:
             ):
                 buffers[name] = buffer.detach().cpu()
         return buffers
+        
+    def _flatten_grads_cpu(self) -> torch.Tensor:
+        """Returns all gradients as a single 1D tensor on CPU (float32)"""
+        flats = []
+        for p in self.local_model.parameters():
+            if p.grad is None:
+                g = torch.zeros_like(p, dtype=torch.float32, device="cpu")
+            else:
+                # Copy to CPU without changing dtype (usually float32) and to contiguous
+                g = p.grad.detach().to("cpu").contiguous().view(-1).to(dtype=torch.float32)
+            flats.append(g)
+        if not flats:
+            return torch.empty(0, dtype=torch.float32)
+        return torch.cat(flats, dim=0).contiguous()
 
     def send_gradients(
         self,
-        gradients: Dict[str, torch.Tensor],
         batch_size: int,
     ):
+
+        flat = self._flatten_grads_cpu()
+        bn_buffers = self.get_batchnorm_buffers()
 
         message = DistributedMessage(
             MessageType.GRADIENT_PUSH,
             self.worker_id,
             data={
-                "gradients": gradients,
-                "batch_size": batch_size,
-                "batchnorm_buffers": self.get_batchnorm_buffers(),
+                "grad_flat": flat.numpy().tobytes(),
+                "numel": int(flat.numel()),
+                "dtype": "float32",
+                "batch_size": int(batch_size),
+                "batchnorm_buffers": bn_buffers,
             },
         )
-
-        send_message(self.socket, pickle.dumps(message))
+        send_message(self.socket, pickle.dumps(message, protocol=pickle.HIGHEST_PROTOCOL))
 
     def receive_parameters(self):
         """Receive updated parameters from parameter server"""
         message_data = receive_message(self.socket, self.logger)
-        if message_data:
-            message = pickle.loads(message_data)
+        if not message_data:
+            self.logger.error("No data received from server.")
+            return
+        message = pickle.loads(message_data)
+
+        if "params_flat" in message.data:
+            numel = int(message.data["numel"])
+            arr = np.frombuffer(message.data["params_flat"], dtype=np.float32, count=numel).copy()
+            flat = torch.from_numpy(arr)
+
+            offset = 0
+            for param in self.local_model.parameters():
+                n = param.numel()
+                param.data.copy_(flat[offset : offset + n].view_as(param)).to(self.device)
+                offset += n
+        else:
+            # last version (without flat params)
             model_state = message.data["model_state"]
-            self.local_model.load_state_dict(model_state, strict=False) # strict False to allow missing keys (batchnorm buffers)
+            self.local_model.load_state_dict(model_state, strict=False)
 
     def train(self, num_epochs=5):
         """Main training loop"""
