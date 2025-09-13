@@ -6,7 +6,6 @@ import torchvision.transforms as transforms
 import logging
 import socket
 import pickle
-from typing import Dict
 import numpy as np
 
 from utils import DistributedMessage, MessageType
