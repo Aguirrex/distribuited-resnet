@@ -387,7 +387,7 @@ def start_worker(
     try:
         worker.connect_to_server()
         worker.load_data_partition()
-        worker.train(num_epochs=1)
+        worker.train(num_epochs=5)
     except KeyboardInterrupt:
         print(f"\nShutting down worker {worker_id}...")
     except Exception as e:
