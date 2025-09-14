@@ -48,7 +48,8 @@ class ParameterServer:
 
         total_epochs = 5
         batch_size = 128
-        dataset_size = 50000
+        self.val_size = 5000  # validation set size
+        dataset_size = 50000 - self.val_size
         updates_per_epoch = (dataset_size // num_workers) // batch_size
         total_updates = total_epochs * updates_per_epoch
         
@@ -94,7 +95,11 @@ class ParameterServer:
         self.logger.info(
             f"Parameter server initialized with {self.num_workers} expected workers"
         )
+
+        self.val_size = 5000  # validation set size
+        self.val_loader = self._load_validation_data(self.val_size)
         self.test_loader = self._load_test_data()
+
 
     def _load_test_data(self):
         """Load CIFAR-10 test dataset for evaluation"""
@@ -111,6 +116,26 @@ class ParameterServer:
         )
         self.logger.info("Test dataset loaded for evaluation.")
         return test_loader
+    
+    def _load_validation_data(self, val_size=5000):
+        """Create a validation loader from the first `val_size` samples of CIFAR-10 training set."""
+        mean = (0.4914, 0.4822, 0.4465)
+        std = (0.2470, 0.2435, 0.2616)
+        transform = transforms.Compose(
+            [transforms.ToTensor(), transforms.Normalize(mean, std)]
+        )
+        train_dataset = torchvision.datasets.CIFAR10(
+            root="./data", train=True, download=True, transform=transform
+        )
+        # Deterministic validation slice: [0:val_size)
+        val_indices = list(range(0, val_size))
+        val_dataset = torch.utils.data.Subset(train_dataset, val_indices)
+        val_loader = torch.utils.data.DataLoader(
+            val_dataset, batch_size=128, shuffle=False, num_workers=2
+        )
+        self.logger.info(f"Validation dataset loaded with {val_size} samples.")
+        return val_loader
+
 
     def start_server(self):
         """Start the parameter server and wait for worker connections"""
@@ -460,7 +485,7 @@ class ParameterServer:
         criterion = nn.CrossEntropyLoss()
 
         with torch.no_grad():
-            for inputs, targets in self.test_loader:
+            for inputs, targets in self.val_loader:
                 inputs, targets = inputs.to(self.device), targets.to(self.device)
                 outputs = self.global_model(inputs)
                 loss = criterion(outputs, targets)
@@ -479,7 +504,7 @@ class ParameterServer:
 
         self.logger.info(
             f"EVAL (Update #{self.model_version}): "
-            f"Test Loss: {avg_loss:.4f}, Accuracy: {accuracy:.2f}%"
+            f"VAl Loss: {avg_loss:.4f}, Accuracy: {accuracy:.2f}%"
         )
         self.global_model.train()
         

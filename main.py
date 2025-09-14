@@ -21,11 +21,19 @@ if __name__ == "__main__":
     if args.role == 'server':
         start_parameter_server(args.num_workers, args.server_port)
     else:
-        dataset_size = 50000  # CIFAR-10 training set size
-        partition_size = dataset_size // args.num_workers
-        start_idx = args.worker_id * partition_size
-        end_idx = (args.worker_id + 1) * partition_size if args.worker_id < args.num_workers - 1 else dataset_size
         
+        val_size = 5000  # number of samples reserved for validation
+        dataset_size = 50000 - val_size  # available training samples
+        partition_size = dataset_size // args.num_workers
+
+        # Shift worker partitions forward by `val_size` so validation samples are excluded from training
+        start_idx = val_size + args.worker_id * partition_size
+        if args.worker_id < args.num_workers - 1:
+            end_idx = val_size + (args.worker_id + 1) * partition_size
+        else:
+            # Last worker takes any remainder
+            end_idx = val_size + dataset_size
+
         start_worker(
             worker_id=args.worker_id,
             server_host=args.server_host,
