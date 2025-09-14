@@ -189,8 +189,7 @@ class ParameterServer:
 
         finally:
             self.logger.info("Running final model evaluation...")
-            # self.evaluate_model()
-            self.print_performance_summary()
+            self.evaluate_model(dataset='test')
             self.logger.info("Server shutdown complete.")
 
     def handle_worker(self, client_socket, address):
@@ -362,7 +361,7 @@ class ParameterServer:
         self.current_epoch_updates += 1
         if self.current_epoch_updates >= self.updates_per_epoch:
             self.logger.info(f"Epoch {self.current_epoch + 1} completed. Evaluating model...")
-            self.evaluate_model()
+            self.evaluate_model(dataset='val')
             self.current_epoch += 1
             self.current_epoch_updates = 0
 
@@ -474,18 +473,25 @@ class ParameterServer:
         serial_time = time.time() - serial_start
         self.profiling['parameter_serialization'].append(serial_time)
 
-    def evaluate_model(self):
-        """Evaluate the global model on the test set"""
+    def evaluate_model(self, dataset='test'):
+        """Evaluate the global model on the specified dataset"""
         eval_start = time.time()
         
         self.global_model.eval()
+        if dataset == 'test':
+            data_loader = self.test_loader
+        elif dataset == 'val':
+            data_loader = self.val_loader
+        else:
+            raise ValueError("Unknown dataset")
+
         test_loss = 0
         correct = 0
         total = 0
         criterion = nn.CrossEntropyLoss()
 
         with torch.no_grad():
-            for inputs, targets in self.val_loader:
+            for inputs, targets in data_loader:
                 inputs, targets = inputs.to(self.device), targets.to(self.device)
                 outputs = self.global_model(inputs)
                 loss = criterion(outputs, targets)
@@ -495,21 +501,27 @@ class ParameterServer:
                 total += targets.size(0)
                 correct += predicted.eq(targets).sum().item()
 
-        avg_loss = test_loss / len(self.test_loader)
+        avg_loss = test_loss / len(data_loader)
         accuracy = 100.0 * correct / total
 
-        self.eval_history.append(
-            {"version": self.model_version, "loss": avg_loss, "accuracy": accuracy}
-        )
-
-        self.logger.info(
-            f"EVAL (Update #{self.model_version}): "
-            f"VAl Loss: {avg_loss:.4f}, Accuracy: {accuracy:.2f}%"
-        )
         self.global_model.train()
         
         eval_time = time.time() - eval_start
-        self.profiling['model_evaluation'].append(eval_time)
+        if dataset == 'val':
+            self.logger.info(
+                f"EVAL (Update #{self.model_version}): "
+                f"Loss: {avg_loss:.4f}, Accuracy: {accuracy:.2f}%"
+        )
+            self.eval_history.append(
+                {"version": self.model_version, "loss": avg_loss, "accuracy": accuracy}
+            )
+
+            self.profiling['model_evaluation'].append(eval_time)
+        else:
+            self.logger.info(
+                f"FINAL TEST EVAL (Update #{self.model_version}): "
+                f"Loss: {avg_loss:.4f}, Accuracy: {accuracy:.2f}%"
+        )
 
     def print_performance_summary(self):
         """Print server performance statistics"""
