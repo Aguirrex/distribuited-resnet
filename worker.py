@@ -212,41 +212,48 @@ class DistributedWorker:
         avg_loss = total_loss / num_batches
         return avg_loss, epoch_time
 
+    @torch.no_grad()
     def get_batchnorm_buffers(self):
         """Extract batchnorm running mean and var"""
         bn_start = time.time()
+
+        if not hasattr(self, "_bn_buffer_map"):
+            self._bn_buffer_map = {
+                name: buf
+                for name, buf in self.local_model.named_buffers()
+                if name.endswith("running_mean")
+                or name.endswith("running_var")
+                or name.endswith("num_batches_tracked")
+            }
         
-        buffers = {}
-        for name, buffer in self.local_model.named_buffers():
-            if (
-                "running_mean" in name
-                or "running_var" in name
-                or "num_batches_tracked" in name
-            ):
-                buffers[name] = buffer.detach().cpu()
+        out = {}
+        for name, buffer in self._bn_buffer_map.items():
+            buffer = buffer.detach()
+            if buffer.device.type != 'cpu':
+                buffer = buffer.to("cpu")
+            out[name] = buffer.contiguous()
                 
         bn_time = time.time() - bn_start
         self.profiling['batchnorm_extraction'].append(bn_time)
-        return buffers        
+        return out
+
+    @torch.no_grad()
     def _flatten_grads_cpu(self) -> torch.Tensor:
         """Returns all gradients as a single 1D tensor on CPU (float32)"""
         flatten_start = time.time()
         
-        flats = []
-        for p in self.local_model.parameters():
-            if p.grad is None:
-                g = torch.zeros_like(p, dtype=torch.float32, device="cpu")
-            else:
-                # Copy to CPU without changing dtype (usually float32) and to contiguous
-                g = p.grad.detach().to("cpu").contiguous().view(-1).to(dtype=torch.float32)
-            flats.append(g)
-        if not flats:
-            return torch.empty(0, dtype=torch.float32)
-        result = torch.cat(flats, dim=0).contiguous()
-        
-        flatten_time = time.time() - flatten_start
-        self.profiling['flatten_gradients'].append(flatten_time)
-        return result
+        grads = [
+            (p.grad.detach().to(self.device, dtype=torch.float32, non_blocking=True).contiguous()
+            if p.grad is not None
+            else torch.zeros_like(p, dtype=torch.float32, device=self.device))
+            for p in self.local_model.parameters()
+        ]
+
+        flat_cpu = torch.nn.utils.parameters_to_vector(grads).to("cpu", non_blocking=True).contiguous() 
+        self.profiling['flatten_gradients'].append(
+            time.time() - flatten_start
+        )
+        return flat_cpu
 
     def send_gradients(
         self,

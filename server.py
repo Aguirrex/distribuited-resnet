@@ -217,20 +217,17 @@ class ParameterServer:
             client_socket.close()
             self.logger.info(f"Worker handler thread for worker {worker_id} exiting")
     
+    @torch.no_grad() 
     def _flatten_model_parameters_cpu(self) -> torch.Tensor:
         start_time = time.time()
-        
-        flats = []
-        for params in self.global_model.parameters():
-            flats.append(params.detach().cpu().view(-1).to(dtype=torch.float32))
-        if not flats:
-            return torch.empty(0, dtype=torch.float32)
-        result = torch.cat(flats, dim=0).contiguous()
-        
+
+        flats = torch.nn.utils.parameters_to_vector(self.global_model.parameters())
+        flats = flats.to("cpu").contiguous()
+
         flatten_time = time.time() - start_time
         self.profiling['parameter_flattening'].append(flatten_time)
-        return result
-
+        return flats
+    
     def _broadcast_updated_parameters_flat(self):
         broadcast_start = time.time()
         
