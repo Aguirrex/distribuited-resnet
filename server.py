@@ -351,92 +351,78 @@ class ParameterServer:
 
     @torch.no_grad()
     def _aggregate_and_apply_bn_buffers(self, batch_sizes=None) -> None:
-        """Aggregate and apply BatchNorm buffers from workers"""
         if not self.batchnorm_buffers_received:
             self.logger.warning("[BN aggregation] No BN buffers received from workers")
             return
-        # Weighting by batch size
-        batch_sizes_to_use = batch_sizes or self.batch_sizes_received
-        total_batch_samples = sum(int(bs) for bs in batch_sizes_to_use.values())
-        if total_batch_samples <= 0:
+
+        bs = batch_sizes or getattr(self, "batch_sizes_received", {}) or {}
+        total = int(sum(int(x) for x in bs.values()))
+        if total <= 0:
             self.logger.warning("[BN aggregation] Total batch samples is zero or negative")
             return
-
-        # Cache BatchNorm metadata to avoid recomputing each round
+            
+        # Cache metadata BN (and total numel) only once
         if not hasattr(self, "_bn_float_meta"):
-            bn_float_meta = []     # [(name, shape, numel, target_buf)]
-            bn_counter_meta = []   # [(name, target_buf)]
+            bn_float, bn_count = [], []
             for name, buf in self.global_model.named_buffers():
-                if name.endswith("running_mean") or name.endswith("running_var"):
-                    bn_float_meta.append((name, tuple(buf.shape), buf.numel(), buf))
+                if name.endswith(("running_mean", "running_var")):
+                    bn_float.append((name, tuple(buf.shape), buf.numel(), buf))
                 elif name.endswith("num_batches_tracked"):
-                    bn_counter_meta.append((name, buf))
-            self._bn_float_meta = bn_float_meta
-            self._bn_counter_meta = bn_counter_meta
-        else:
-            bn_float_meta = self._bn_float_meta
-            bn_counter_meta = self._bn_counter_meta
+                    bn_count.append((name, buf))
+            self._bn_float_meta = bn_float
+            self._bn_counter_meta = bn_count
+            self._bn_total_numel = sum(n for _, _, n, _ in bn_float)
 
-        total_float_numel = sum(n for _, _, n, _ in bn_float_meta)
-        if total_float_numel == 0 and not bn_counter_meta:
+        bn_float = self._bn_float_meta
+        bn_count = self._bn_counter_meta
+        total_float_numel = getattr(self, "_bn_total_numel", sum(n for _, _, n, _ in bn_float))
+
+        if total_float_numel == 0 and not bn_count:
             self.logger.warning("[BN aggregation] No BN buffers found in model")
             return
 
-        # --- Weighted aggregation on CPU (single pass) ---
-        # snapshot to avoid race conditions with the reception of the next round.
-        bn_snapshot = dict(self.batchnorm_buffers_received)
-        
-        # Vector accumulator CPU for running_mean/var
+        snap = dict(self.batchnorm_buffers_received)
+
+        # --- running_mean/var aggregation (if applicable) ---
         if total_float_numel > 0:
             agg = torch.zeros(total_float_numel, dtype=torch.float32)  # CPU
-
-            # Weighted sum by worker
-            for worker_id, worker_buffers in bn_snapshot.items():
-                weight = float(batch_sizes_to_use.get(worker_id, 0)) / float(total_batch_samples)
-                if weight <= 0.0:
+            for wid, wbufs in snap.items():
+                w = float(bs.get(wid, 0)) / float(total)
+                if w <= 0.0:
                     continue
                 pos = 0
-                for name, shape, numel, _ in bn_float_meta:
-                    t = worker_buffers.get(name, None)
+                for name, shape, numel, _ in bn_float:
+                    t = wbufs.get(name)
                     if t is None:
-                        # If a buffer is missing, skip it
                         pos += numel
                         continue
-                    # Ensure dtype/contiguity on CPU
                     tv = t.to(dtype=torch.float32, device="cpu").contiguous().view(-1)
                     if tv.numel() != numel:
-                        self.logger.warning(f"[BN aggregation] Size mismatch for '{name}' from worker {worker_id}: "
+                        self.logger.warning(f"[BN aggregation] Size mismatch for '{name}' from worker {wid}: "
                                             f"got {tv.numel()} vs expected {numel}. Skipping this buffer.")
                         pos += numel
                         continue
-                    agg[pos:pos + numel].add_(tv, alpha=weight)
+                    agg[pos:pos + numel].add_(tv, alpha=w)
                     pos += numel
 
-        agg_gpu = agg.to(self.device) 
-        pos = 0
-        for name, shape, numel, target_buf in bn_float_meta:
-            slice_gpu = agg_gpu[pos:pos + numel].view(shape)
-            if tuple(target_buf.shape) != shape:
-                raise RuntimeError(
-                    f"[BN aggregation] Shape mismatch for '{name}': {tuple(target_buf.shape)} vs {shape}"
-                )
-            target_buf.copy_(slice_gpu)  # device->device
-            pos += numel
+            # apply to model (saved under the same condition)
+            agg_dev = agg.to(self.device, non_blocking=True)
+            pos = 0
+            for name, shape, numel, dst in bn_float:
+                sl = agg_dev[pos:pos + numel].view(shape)
+                if tuple(dst.shape) != shape:
+                    self.logger.warning(f"[BN aggregation] Shape mismatch for '{name}': {tuple(dst.shape)} vs {shape}. Skipping.")
+                else:
+                    dst.copy_(sl)
+                pos += numel
 
-        # --- num_batches_tracked: take max per layer ---
-        for name, target_buf in bn_counter_meta:
-            max_counter = None
-            for _, worker_buffers in bn_snapshot.items():
-                t = worker_buffers.get(name, None)
-                if t is None:
-                    continue
-
-                t_cpu = t.to("cpu")
-                max_counter = t_cpu if max_counter is None else torch.maximum(max_counter, t_cpu)
-
-            if max_counter is not None:
-                target_buf.copy_(max_counter.to(device=self.device, dtype=target_buf.dtype))
-                
+        # --- num_batches_tracked: max per layer (vectorized) ---
+        for name, dst in bn_count:
+            vals = [wb[name].to("cpu") for wb in snap.values() if name in wb]
+            if vals:
+                dst.copy_(torch.stack(vals).max(dim=0).values.to(device=self.device, dtype=dst.dtype))
+    
+                    
     def send_parameters_to_worker(self, client_socket):
         """Send current model parameters to a specific worker"""
         serial_start = time.time()
