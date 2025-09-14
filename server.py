@@ -360,7 +360,7 @@ class ParameterServer:
         if total <= 0:
             self.logger.warning("[BN aggregation] Total batch samples is zero or negative")
             return
-            
+
         # Cache metadata BN (and total numel) only once
         if not hasattr(self, "_bn_float_meta"):
             bn_float, bn_count = [], []
@@ -405,7 +405,7 @@ class ParameterServer:
                     agg[pos:pos + numel].add_(tv, alpha=w)
                     pos += numel
 
-            # apply to model (saved under the same condition)
+            # apply to model
             agg_dev = agg.to(self.device, non_blocking=True)
             pos = 0
             for name, shape, numel, dst in bn_float:
