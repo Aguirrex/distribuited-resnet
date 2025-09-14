@@ -310,11 +310,14 @@ class ParameterServer:
 
         # Apply aggregated gradient
         opt_start = time.time()
-        self.optimizer.zero_grad()
+        self.optimizer.zero_grad(set_to_none=True)
+
+        agg_dev = agg.to(self.device, non_blocking=True)
+
         offset = 0
         for p in self.global_model.parameters():
             n = p.numel()
-            p.grad = agg[offset:offset+n].view_as(p).to(self.device)
+            p.grad = agg_dev[offset:offset+n].view_as(p)
             offset += n
 
         self.optimizer.step()
