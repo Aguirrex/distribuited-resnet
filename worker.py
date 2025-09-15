@@ -34,11 +34,12 @@ class DistributedWorker:
         self.data_partition_end = data_partition_end
 
         # Model and training components
-        self.device = torch.device(
-            "cuda"
-            if torch.cuda.is_available()
-            else "mps" if torch.backends.mps.is_available() else "cpu"
-        )
+        # self.device = torch.device(
+        #     "cuda"
+        #     if torch.cuda.is_available()
+        #     else "mps" if torch.backends.mps.is_available() else "cpu"
+        # )
+        self.device = "cpu"
         self.local_model = Resnet(BasicBlock, [5, 5, 5])
         self.local_model.to(self.device)
         self.criterion = nn.CrossEntropyLoss()

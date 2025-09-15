@@ -34,11 +34,12 @@ class ParameterServer:
 
 
         # Global model state
-        self.device = torch.device(
-            "cuda"
-            if torch.cuda.is_available()
-            else "mps" if torch.backends.mps.is_available() else "cpu"
-        )
+        # self.device = torch.device(
+        #     "cuda"
+        #     if torch.cuda.is_available()
+        #     else "mps" if torch.backends.mps.is_available() else "cpu"
+        # )
+        self.device = "cpu"
         self.global_model = Resnet(block=BasicBlock, layers=[5, 5, 5])
         self.global_model.to(self.device)
         self.model_version = 0
@@ -85,8 +86,9 @@ class ParameterServer:
             'model_evaluation': [],
             'parameter_serialization': [],
             'round_total': [],
-            'worker_wait': [], # Time waiting for workers' gradients
         }
+        
+        self.round_wait_start = None
 
         # Setup logging
         logging.basicConfig(level=logging.INFO)
@@ -189,7 +191,7 @@ class ParameterServer:
 
         finally:
             self.logger.info("Running final model evaluation...")
-            self.evaluate_model(dataset='test')
+            # self.evaluate_model(dataset='test')
             self.logger.info("Server shutdown complete.")
 
     def handle_worker(self, client_socket, address):
@@ -310,10 +312,7 @@ class ParameterServer:
                 batch_size_snapshot = dict(self.batch_sizes_received)
                 self.gradients_received.clear()
                 self.batch_sizes_received.clear()
-                wait_time = 0  # No waiting needed, all workers' gradients are available
             else:
-                # Record how long we waited for workers
-                wait_start = time.time()
                 self.profiling['gradient_processing'].append(time.time() - proc_start)
                 return  # wait for more workers
         
@@ -361,7 +360,7 @@ class ParameterServer:
         self.current_epoch_updates += 1
         if self.current_epoch_updates >= self.updates_per_epoch:
             self.logger.info(f"Epoch {self.current_epoch + 1} completed. Evaluating model...")
-            self.evaluate_model(dataset='val')
+            # self.evaluate_model(dataset='val')
             self.current_epoch += 1
             self.current_epoch_updates = 0
 
@@ -539,10 +538,20 @@ class ParameterServer:
             # Process profiling data
             profile_summary = {}
             total_time = sum(self.round_times)
-            
+            print(f"Round: handle_gradient_push")
+            print(f"Gradient processing: time to process incoming gradients from workers (inside handle_gradient_push)")
+            print(f"Gradient aggregation: time to aggregate all received gradients (inside handle_gradient_push)")
+            print(f"Optimizer step: time for optimizer step (inside handle_gradient_push)")
+            print(f"Scheduler step: time for scheduler step (inside handle_gradient_push)")
+            print(f"BN buffer aggregation: time to aggregate BN buffers from workers (inside handle_gradient_push)")
+            print(f"Parameter flattening: time to flatten model parameters to a single buffer (inside _broadcast_updated_parameters_flat)")
+            print(f"Parameter broadcasting: time to broadcast updated parameters to all workers (inside handle_gradient_push)")
+            print(f"Parameter serialization: time to serialize model parameters for sending to worker (inside handle_worker)")
+            print(f"Model evaluation: time to evaluate model performance (inside handle_gradient_push)")
+
             for category, times in self.profiling.items():
                 if times:
-                    avg = sum(times) / len(times)
+                    avg = sum(times) / max(1, len(self.round_times))
                     total_cat_time = sum(times)
                     percentage = (total_cat_time / total_time) * 100 if total_time else 0
                     profile_summary[category] = (avg, total_cat_time, percentage)
