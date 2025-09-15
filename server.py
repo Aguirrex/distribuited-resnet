@@ -34,12 +34,12 @@ class ParameterServer:
 
 
         # Global model state
-        # self.device = torch.device(
-        #     "cuda"
-        #     if torch.cuda.is_available()
-        #     else "mps" if torch.backends.mps.is_available() else "cpu"
-        # )
-        self.device = "cpu"
+        self.device = torch.device(
+            "cuda"
+            if torch.cuda.is_available()
+            else "mps" if torch.backends.mps.is_available() else "cpu"
+        )
+        # self.device = "cpu"
         self.global_model = Resnet(block=BasicBlock, layers=[5, 5, 5])
         self.global_model.to(self.device)
         self.model_version = 0
@@ -47,7 +47,7 @@ class ParameterServer:
             self.global_model.parameters(), lr=0.1, momentum=0.9, weight_decay=5e-4
         )
 
-        total_epochs = 5
+        total_epochs = 1
         batch_size = 128
         self.val_size = 5000  # validation set size
         dataset_size = 50000 - self.val_size
@@ -255,9 +255,10 @@ class ParameterServer:
         return flats
     
     def _broadcast_updated_parameters_flat(self):
-        broadcast_start = time.time()
         
         flat = self._flatten_model_parameters_cpu()
+        broadcast_start = time.time()
+
         payload_bytes = flat.numpy().tobytes()
         message = DistributedMessage(
             MessageType.PARAMETER_PULL,
@@ -360,7 +361,10 @@ class ParameterServer:
         self.current_epoch_updates += 1
         if self.current_epoch_updates >= self.updates_per_epoch:
             self.logger.info(f"Epoch {self.current_epoch + 1} completed. Evaluating model...")
+            eval_start = time.time()
             # self.evaluate_model(dataset='val')
+            eval_time = time.time() - eval_start
+            self.profiling['model_evaluation'].append(eval_time)
             self.current_epoch += 1
             self.current_epoch_updates = 0
 
@@ -474,7 +478,6 @@ class ParameterServer:
 
     def evaluate_model(self, dataset='test'):
         """Evaluate the global model on the specified dataset"""
-        eval_start = time.time()
         
         self.global_model.eval()
         if dataset == 'test':
@@ -505,7 +508,6 @@ class ParameterServer:
 
         self.global_model.train()
         
-        eval_time = time.time() - eval_start
         if dataset == 'val':
             self.logger.info(
                 f"EVAL (Update #{self.model_version}): "
@@ -515,7 +517,6 @@ class ParameterServer:
                 {"version": self.model_version, "loss": avg_loss, "accuracy": accuracy}
             )
 
-            self.profiling['model_evaluation'].append(eval_time)
         else:
             self.logger.info(
                 f"FINAL TEST EVAL (Update #{self.model_version}): "
@@ -523,58 +524,101 @@ class ParameterServer:
         )
 
     def print_performance_summary(self):
-        """Print server performance statistics"""
-        if self.round_times:
-            avg_round_time = sum(self.round_times) / len(self.round_times)
-            print(f"\nParameter Server Performance:")
-            print(f"  Total rounds: {len(self.round_times)}")
-            print(f"  Average round time: {avg_round_time:.3f}s")
-            print(f"  Min round time: {min(self.round_times):.3f}s")
-            print(f"  Max round time: {max(self.round_times):.3f}s")
+        """Print server performance statistics with accurate hierarchical profiling"""
+        if not self.round_times:
+            return
             
-            # Print detailed profiling information
-            print("\nDetailed Profiling Breakdown:")
+        # Basic round statistics
+        avg_round_time = sum(self.round_times) / len(self.round_times)
+        print(f"\nParameter Server Performance:")
+        print(f"  Total rounds: {len(self.round_times)}")
+        print(f"  Average round time: {avg_round_time:.3f}s")
+        print(f"  Min round time: {min(self.round_times):.3f}s")
+        print(f"  Max round time: {max(self.round_times):.3f}s")
+        
+        # Process profiling data
+        total_rounds = len(self.round_times)
+        total_time = sum(self.round_times)
+        
+        # Define operation hierarchy and relationships
+        # Format: operation_name: (parent_operation, description)
+        operation_hierarchy = {
+            'round_total': (None, "Complete round processing time"),
+            'gradient_processing': ('round_total', "Processing incoming gradients"),
+            'gradient_aggregation': ('round_total', "Aggregating gradients from workers"),
+            'optimizer_step': ('round_total', "Applying optimizer step"),
+            'scheduler_step': ('round_total', "Updating learning rate scheduler"),
+            'bn_buffer_aggregation': ('round_total', "Aggregating batch normalization buffers"),
+            'parameter_flattening': ('round_total', "Flattening model parameters to tensor"),
+            'parameter_broadcasting': ('round_total', "Broadcasting updated parameters to workers"),
+            'parameter_serialization': (None, "Serializing parameters for worker requests"),
+            'model_evaluation': ('round_total', "Evaluating model performance (periodic)"),
+        }
+        
+        # Calculate statistics
+        operation_stats = {}
+        for op_name, times in self.profiling.items():
+            if not times:
+                continue
+                
+            avg_time = sum(times) / max(1, len(times))
+            total_op_time = sum(times)
             
-            # Process profiling data
-            profile_summary = {}
-            total_time = sum(self.round_times)
-            print(f"Round: handle_gradient_push")
-            print(f"Gradient processing: time to process incoming gradients from workers (inside handle_gradient_push)")
-            print(f"Gradient aggregation: time to aggregate all received gradients (inside handle_gradient_push)")
-            print(f"Optimizer step: time for optimizer step (inside handle_gradient_push)")
-            print(f"Scheduler step: time for scheduler step (inside handle_gradient_push)")
-            print(f"BN buffer aggregation: time to aggregate BN buffers from workers (inside handle_gradient_push)")
-            print(f"Parameter flattening: time to flatten model parameters to a single buffer (inside _broadcast_updated_parameters_flat)")
-            print(f"Parameter broadcasting: time to broadcast updated parameters to all workers (inside handle_gradient_push)")
-            print(f"Parameter serialization: time to serialize model parameters for sending to worker (inside handle_worker)")
-            print(f"Model evaluation: time to evaluate model performance (inside handle_gradient_push)")
-
-            for category, times in self.profiling.items():
-                if times:
-                    avg = sum(times) / max(1, len(self.round_times))
-                    total_cat_time = sum(times)
-                    percentage = (total_cat_time / total_time) * 100 if total_time else 0
-                    profile_summary[category] = (avg, total_cat_time, percentage)
+            # Calculate percentage based on parent operation
+            parent = operation_hierarchy.get(op_name, (None, ""))[0]
             
-            # Sort by total time (descending)
-            sorted_profile = sorted(profile_summary.items(), key=lambda x: x[1][1], reverse=True)
+            if parent is None:
+                # Top-level operation - percentage of total time
+                percentage = (total_op_time / total_time) * 100 if total_time else 0
+                parent_percentage = 100.0
+            else:
+                # Child operation - percentage of parent time
+                parent_time = sum(self.profiling.get(parent, [0]))
+                percentage = (total_op_time / parent_time) * 100 if parent_time else 0
+                
+                # Also calculate percentage of total round time for reference
+                parent_percentage = (total_op_time / total_time) * 100 if total_time else 0
+                
+            operation_stats[op_name] = {
+                'avg': avg_time,
+                'total': total_op_time,
+                'pct_of_parent': percentage,
+                'pct_of_total': parent_percentage,
+                'count': len(times),
+                'parent': parent,
+                'description': operation_hierarchy.get(op_name, (None, "Unknown operation"))[1]
+            }
+        
+        # Print hierarchical breakdown
+        print("\nHierarchical Profiling Breakdown:")
+        print("-" * 100)
+        print(f"{'Operation':<25} {'Avg Time':<12} {'Total Time':<12} {'% of Parent':<12} {'% of Total':<12} {'Count':<8} {'Description'}")
+        print("-" * 100)
+        
+        # First print top-level operations
+        for op, stats in sorted(operation_stats.items(), key=lambda x: (x[1]['parent'] is not None, -x[1]['total'])):
+            if stats['parent'] is None:
+                op_name = op.replace('_', ' ').title()
+                print(f"{op_name:<25} {stats['avg']:.4f}s {stats['total']:.2f}s {'100.00%':<12} {stats['pct_of_total']:.2f}% {stats['count']:<8} {stats['description']}")
+                
+                # Then print its children (if any)
+                for child_op, child_stats in sorted(operation_stats.items(), key=lambda x: -x[1]['total']):
+                    if child_stats['parent'] == op:
+                        child_name = f"  └─ {child_op.replace('_', ' ').title()}"
+                        print(f"{child_name:<25} {child_stats['avg']:.4f}s {child_stats['total']:.2f}s {child_stats['pct_of_parent']:.2f}%{' ':<7} {child_stats['pct_of_total']:.2f}% {child_stats['count']:<8} {child_stats['description']}")
+        
+        # Print total training time if available
+        if hasattr(self, 'total_training_time'):
+            print(f"\nTotal Training Time: {self.total_training_time:.2f}s")
             
-            # Print the results in a table format
-            print(f"{'Operation':<25} {'Avg Time/Round':<15} {'Total Time':<15} {'% of Total':<10}")
-            print("-" * 65)
-            for op, (avg, total, pct) in sorted_profile:
-                print(f"{op.replace('_', ' ').title():<25} {avg:.4f}s {total:.2f}s {pct:.2f}%")
-            
-            # Print total training time if available
-            if hasattr(self, 'total_training_time'):
-                print(f"\nTotal Training Time: {self.total_training_time:.2f}s")
-
+        # Print evaluation history summary
         if self.eval_history:
-            print("\nEvaluation History:")
-            for eval_point in self.eval_history:
-                print(
-                    f"  Update {eval_point['version']}: Loss={eval_point['loss']:.4f}, Accuracy={eval_point['accuracy']:.2f}%"
-                )
+            print("\nEvaluation History Summary:")
+            latest = self.eval_history[-1]
+            first = self.eval_history[0]
+            print(f"  Initial accuracy: {first['accuracy']:.2f}% (update {first['version']})")
+            print(f"  Final accuracy: {latest['accuracy']:.2f}% (update {latest['version']})")
+            print(f"  Accuracy improvement: {latest['accuracy'] - first['accuracy']:.2f}%")
 
 
 # Utility functions for running distributed training
