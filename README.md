@@ -79,7 +79,7 @@ You can run the server and workers as separate Python processes. Open a new term
 1.  **Start the Parameter Server:**
 
     ```bash
-    uv run main.py --role server --num-workers 2 --server-port 8888
+    uv run main.py --role server --num-workers 2 --server-port 8888 --batch-size 128 --epochs 5 --device gpu
     ```
 
 2.  **Start the Workers:**
@@ -87,11 +87,11 @@ You can run the server and workers as separate Python processes. Open a new term
 
     *   **Worker 0:**
         ```bash
-        uv run main.py --role worker --worker-id 0 --num-workers 2 --server-host localhost --server-port 8888
+        uv run main.py --role worker --worker-id 0 --num-workers 2 --server-host localhost --server-port 8888 --batch-size 128 --epochs 5 --device gpu
         ```
 
     *   **Worker 1:**
         ```bash
-        uv run main.py --role worker --worker-id 1 --num-workers 2 --server-host localhost --server-port 8888
+        uv run main.py --role worker --worker-id 1 --num-workers 2 --server-host localhost --server-port 8888 --batch-size 128 --epochs 5 --device gpu
         ```
 
