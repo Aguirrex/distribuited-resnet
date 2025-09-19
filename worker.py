@@ -31,23 +31,30 @@ class DistributedWorker:
         batch_size: int = 128,
         data_partition_start: int = 0,
         data_partition_end: int = None,
+        num_epochs: int = 5,
+        device: str = None,
     ):
         self.worker_id = worker_id
         self.server_host = server_host
         self.server_port = server_port
         self.batch_size = batch_size
-        self.num_epochs = 5
+        self.num_epochs = num_epochs
 
         # Data partitioning
         self.data_partition_start = data_partition_start
         self.data_partition_end = data_partition_end
 
         # Model and training components
-        self.device = torch.device(
-            "cuda"
-            if torch.cuda.is_available()
-            else "mps" if torch.backends.mps.is_available() else "cpu"
-        )
+        if device == "cpu":
+            self.device = torch.device("cpu")
+        elif device == "gpu":
+            self.device = torch.device(
+                "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+            )
+        else:
+            self.device = torch.device(
+                "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+            )
         # self.device = "cpu"
         self.local_model = Resnet(BasicBlock, [5, 5, 5])
         self.local_model.to(self.device)
@@ -496,6 +503,9 @@ def start_worker(
     server_port=8888,
     data_partition_start=0,
     data_partition_end=None,
+    batch_size=128,
+    num_epochs=5,
+    device=None,
 ):
     """Start a worker node"""
     worker = DistributedWorker(
@@ -504,6 +514,9 @@ def start_worker(
         server_port=server_port,
         data_partition_start=data_partition_start,
         data_partition_end=data_partition_end,
+        batch_size=batch_size,
+        num_epochs=num_epochs,
+        device=device,
     )
 
     try:

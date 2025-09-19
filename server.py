@@ -24,7 +24,7 @@ from utils.messaging import send_message, receive_message
 
 
 class ParameterServer:
-    def __init__(self, host="localhost", port=8888, num_workers=2):
+    def __init__(self, host="localhost", port=8888, num_workers=2, batch_size=None, total_epochs=None, device=None):
 
         self.start_time = None
         self.end_time = None
@@ -35,16 +35,21 @@ class ParameterServer:
         self.worker_sockets = {}
         self.worker_threads = []
         self.workers_finished = 0
-        self.should_shutdown = False  # New flag to indicate server shutdown
+        self.should_shutdown = False 
         self.all_workers_done = threading.Event()
 
 
         # Global model state
-        self.device = torch.device(
-            "cuda"
-            if torch.cuda.is_available()
-            else "mps" if torch.backends.mps.is_available() else "cpu"
-        )
+        if device == "cpu":
+            self.device = torch.device("cpu")
+        elif device == "gpu":
+            self.device = torch.device(
+                "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+            )
+        else:
+            self.device = torch.device(
+                "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+            )
         # self.device = "cpu"
         self.global_model = Resnet(block=BasicBlock, layers=[5, 5, 5])
         self.global_model.to(self.device)
@@ -53,8 +58,8 @@ class ParameterServer:
             self.global_model.parameters(), lr=0.1, momentum=0.9, weight_decay=5e-4
         )
 
-        self.total_epochs = 5
-        self.batch_size = 128
+        self.total_epochs = total_epochs if total_epochs is not None else 5
+        self.batch_size = batch_size if batch_size is not None else 128
         self.val_size = 5000  # validation set size
         dataset_size = 50000 - self.val_size
         updates_per_epoch = (dataset_size // num_workers) // self.batch_size
@@ -742,9 +747,9 @@ class ParameterServer:
         print(f"  Network: sent {self._human_bytes(self.net_bytes_sent)}, received {self._human_bytes(self.net_bytes_received)}, total {self._human_bytes(total_net)}")
 
 
-def start_server(num_workers=2, port=8888):
+def start_server(num_workers=2, port=8888, batch_size=None, total_epochs=None, device=None):
     """Start parameter server"""
-    server = ParameterServer(port=port, num_workers=num_workers)
+    server = ParameterServer(port=port, num_workers=num_workers, batch_size=batch_size, total_epochs=total_epochs, device=device)
     try:
         server.start_server()
     except KeyboardInterrupt:
