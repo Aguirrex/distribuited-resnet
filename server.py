@@ -113,7 +113,7 @@ class ParameterServer:
         self.logger = logging.getLogger("ParameterServer")
 
         self.logger.info(
-            f"Parameter server initialized with {self.num_workers} expected workers"
+            f"Server initialized, {self.num_workers} expected workers"
         )
 
         self.val_size = 5000  # validation set size
@@ -239,7 +239,7 @@ class ParameterServer:
         self.server_socket.bind((self.host, self.port))
         self.server_socket.listen(self.num_workers)
 
-        self.logger.info(f"Parameter server listening on {self.host}:{self.port}")
+        self.logger.info(f"Server listening on {self.host}:{self.port}")
 
         # Accept worker connections
         self.server_socket.settimeout(0.5) 
@@ -252,7 +252,7 @@ class ParameterServer:
             try:
                 client_socket, address = self.server_socket.accept()
                 client_socket.settimeout(None)
-                self.logger.info(f"A new worker was connected on {address}")
+                self.logger.info(f"Received worker on {address}")
                 
                 # Handle each worker in separate thread
                 worker_thread = threading.Thread(
@@ -263,7 +263,7 @@ class ParameterServer:
             except socket.timeout:
                 continue  # Retry accepting connections
 
-        self.logger.info("All expected workers have connected. Starting training...")
+        self.logger.info("All workers connected, training started.")
         try:
             # Wait for all workers to complete their training
             self.all_workers_done.wait()
@@ -742,8 +742,7 @@ class ParameterServer:
         print(f"  Network: sent {self._human_bytes(self.net_bytes_sent)}, received {self._human_bytes(self.net_bytes_received)}, total {self._human_bytes(total_net)}")
 
 
-# Utility functions for running distributed training
-def start_parameter_server(num_workers=2, port=8888):
+def start_server(num_workers=2, port=8888):
     """Start parameter server"""
     server = ParameterServer(port=port, num_workers=num_workers)
     try:

@@ -1,7 +1,7 @@
 import argparse
 
 from worker import start_worker
-from server import start_parameter_server
+from server import start_server
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Distributed Training Phase 2')
@@ -19,7 +19,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     
     if args.role == 'server':
-        start_parameter_server(args.num_workers, args.server_port)
+        start_server(args.num_workers, args.server_port)
     else:
         
         val_size = 5000  # number of samples reserved for validation
