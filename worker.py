@@ -7,6 +7,14 @@ import logging
 import socket
 import pickle
 import numpy as np
+import os
+import threading
+from collections import Counter
+
+try:
+    import psutil
+except ImportError:
+    psutil = None
 
 from utils import DistributedMessage, MessageType
 from utils.messaging import send_message, receive_message
@@ -28,6 +36,7 @@ class DistributedWorker:
         self.server_host = server_host
         self.server_port = server_port
         self.batch_size = batch_size
+        self.num_epochs = 5
 
         # Data partitioning
         self.data_partition_start = data_partition_start
@@ -62,11 +71,42 @@ class DistributedWorker:
             'update_model_params': [],
         }
 
+        # Network and system profiling
+        self.net_bytes_sent = 0
+        self.net_bytes_received = 0
+        self._cpu_samples = []
+        self._mem_samples = []
+        self._monitor_stop = threading.Event()
+        if psutil is None:
+            logging.getLogger(f"Worker-{worker_id}").warning("psutil not installed; CPU/memory profiling disabled.")
+        else:
+            self._monitor_thread = threading.Thread(target=self._resource_monitor_loop, daemon=True)
+            self._monitor_thread.start()
+
         # Setup logging
         logging.basicConfig(level=logging.INFO)
         self.logger = logging.getLogger(f"Worker-{self.worker_id}")
 
         self.logger.info(f"Worker {self.worker_id} initialized.")
+
+    def _resource_monitor_loop(self):
+        if psutil is None:
+            return
+        proc = psutil.Process(os.getpid())
+        try:
+            proc.cpu_percent(None)  # prime
+        except Exception:
+            pass
+        interval = 1.0
+        while not self._monitor_stop.is_set():
+            try:
+                cpu = proc.cpu_percent(None)
+                mem = proc.memory_info().rss
+                self._cpu_samples.append(cpu)
+                self._mem_samples.append(mem)
+            except Exception:
+                pass
+            self._monitor_stop.wait(interval)
 
     def connect_to_server(self):
         max_retries = 10
@@ -94,8 +134,9 @@ class DistributedWorker:
         register_message = DistributedMessage(
             MessageType.WORKER_REGISTER, self.worker_id
         )
-
-        send_message(self.socket, pickle.dumps(register_message))
+        msg_data = pickle.dumps(register_message)
+        send_message(self.socket, msg_data)
+        self.net_bytes_sent += len(msg_data)
 
         self.receive_parameters()
 
@@ -261,7 +302,7 @@ class DistributedWorker:
         batch_size: int,
     ):
         flat = self._flatten_grads_cpu()
-        bn_buffers = self.get_batchnorm_buffers()
+        # bn_buffers = self.get_batchnorm_buffers()
 
         send_start = time.time()
         message = DistributedMessage(
@@ -272,10 +313,12 @@ class DistributedWorker:
                 "numel": int(flat.numel()),
                 "dtype": "float32",
                 "batch_size": int(batch_size),
-                "batchnorm_buffers": bn_buffers,
+                # "batchnorm_buffers": bn_buffers,
             },
         )
-        send_message(self.socket, pickle.dumps(message, protocol=pickle.HIGHEST_PROTOCOL))
+        msg_data = pickle.dumps(message, protocol=pickle.HIGHEST_PROTOCOL)
+        send_message(self.socket, msg_data)
+        self.net_bytes_sent += len(msg_data)
         send_time = time.time() - send_start
         self.profiling['send_gradient_message'].append(send_time)
 
@@ -286,7 +329,8 @@ class DistributedWorker:
         if not message_data:
             self.logger.error("No data received from server.")
             return
-            
+        self.net_bytes_received += len(message_data)
+
         deserialize_start = time.time()
         message = pickle.loads(message_data)
         deserialize_time = time.time() - deserialize_start
@@ -314,12 +358,12 @@ class DistributedWorker:
         update_time = time.time() - update_start
         self.profiling['update_model_params'].append(update_time)
 
-    def train(self, num_epochs=1):
+    def train(self):
         """Main training loop"""
-        self.logger.info(f"Starting training for {num_epochs} epochs...")
+        self.logger.info(f"Starting training for {self.num_epochs} epochs...")
 
-        for epoch in range(num_epochs):
-            self.logger.info(f"Epoch [{epoch+1}/{num_epochs}]")
+        for epoch in range(self.num_epochs):
+            self.logger.info(f"Epoch [{epoch+1}/{self.num_epochs}]")
 
             avg_loss, epoch_time = self.train_epoch()
 
@@ -331,9 +375,60 @@ class DistributedWorker:
         complete_message = DistributedMessage(
             MessageType.TRAINING_COMPLETE, self.worker_id
         )
-        send_message(self.socket, pickle.dumps(complete_message))
+        msg_data = pickle.dumps(complete_message)
+        send_message(self.socket, msg_data)
+        self.net_bytes_sent += len(msg_data)
 
         self.print_performance_summary()
+        # stop monitor
+        if psutil is not None:
+            self._monitor_stop.set()
+            if hasattr(self, "_monitor_thread"):
+                self._monitor_thread.join(timeout=1.0)
+
+    def _human_bytes(self, num_bytes: int) -> str:
+        units = ["B", "KB", "MB", "GB", "TB"]
+        s = float(num_bytes)
+        i = 0
+        while s >= 1024.0 and i < len(units) - 1:
+            s /= 1024.0
+            i += 1
+        return f"{s:.2f}{units[i]}"
+
+    def _summarize_cpu_mem(self):
+        # CPU summary
+        cpu_mode = None
+        cpu_min = cpu_max = None
+        if self._cpu_samples:
+            cpu_min = min(self._cpu_samples)
+            cpu_max = max(self._cpu_samples)
+            # mode by integer bucket
+            buckets = Counter(int(round(v)) for v in self._cpu_samples)
+            cpu_mode = buckets.most_common(1)[0][0]
+
+        # Memory summary + "mode" in MB (binned)
+        mem_min = mem_max = mem_peak = None
+        mem_mode_mib = None
+        if self._mem_samples:
+            mem_min = min(self._mem_samples)
+            mem_max = max(self._mem_samples)
+            mem_peak = mem_max
+            # bin memory (MB) to nearest 10MB and take most common
+            bin_size_mb = 10
+            mem_mib_samples = [int(round(b / (1024 * 1024))) for b in self._mem_samples]
+            mem_buckets = Counter((m // bin_size_mb) * bin_size_mb for m in mem_mib_samples)
+            if mem_buckets:
+                mem_mode_mib = mem_buckets.most_common(1)[0][0]
+
+        return {
+            "cpu_mode": cpu_mode,
+            "cpu_min": cpu_min,
+            "cpu_max": cpu_max,
+            "mem_min": mem_min,
+            "mem_max": mem_max,
+            "mem_peak": mem_peak,
+            "mem_mode_mib": mem_mode_mib,
+        }
 
     def print_performance_summary(self):
         """Print worker performance statistics"""
@@ -374,6 +469,25 @@ class DistributedWorker:
             print("-" * 65)
             for op, (avg, total, pct) in sorted_profile:
                 print(f"{op.replace('_', ' ').title():<25} {avg:.4f}s {total:.2f}s {pct:.2f}%")
+        
+        # Add system/network summary
+        sys_sum = self._summarize_cpu_mem()
+        print("\nSystem/Network Summary (Worker):")
+        if sys_sum["cpu_mode"] is not None:
+            print(f"  CPU usage: mode {sys_sum['cpu_mode']}% | range {sys_sum['cpu_min']:.0f}-{sys_sum['cpu_max']:.0f}%")
+        else:
+            print("  CPU usage: N/A (psutil not installed)")
+        if sys_sum["mem_min"] is not None:
+            mem_mode_str = f"{sys_sum['mem_mode_mib']}MB" if sys_sum.get("mem_mode_mib") is not None else "N/A"
+            print(
+                f"  Memory RSS: mode {mem_mode_str} | "
+                f"range {self._human_bytes(sys_sum['mem_min'])} - {self._human_bytes(sys_sum['mem_max'])} | "
+                f"peak {self._human_bytes(sys_sum['mem_peak'])}"
+            )
+        else:
+            print("  Memory RSS: N/A (psutil not installed)")
+        total_net = self.net_bytes_sent + self.net_bytes_received
+        print(f"  Network: sent {self._human_bytes(self.net_bytes_sent)}, received {self._human_bytes(self.net_bytes_received)}, total {self._human_bytes(total_net)}")
 
 
 def start_worker(
@@ -395,7 +509,7 @@ def start_worker(
     try:
         worker.connect_to_server()
         worker.load_data_partition()
-        worker.train(num_epochs=1)
+        worker.train()
     except KeyboardInterrupt:
         print(f"\nShutting down worker {worker_id}...")
     except Exception as e:

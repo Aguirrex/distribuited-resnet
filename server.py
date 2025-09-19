@@ -9,6 +9,12 @@ import pickle
 import time
 import logging
 import numpy as np
+import os
+from collections import Counter
+try:
+    import psutil
+except ImportError:
+    psutil = None
 
 from resnet import Resnet
 from basic_block import BasicBlock
@@ -47,12 +53,12 @@ class ParameterServer:
             self.global_model.parameters(), lr=0.1, momentum=0.9, weight_decay=5e-4
         )
 
-        total_epochs = 1
-        batch_size = 128
+        self.total_epochs = 5
+        self.batch_size = 128
         self.val_size = 5000  # validation set size
         dataset_size = 50000 - self.val_size
-        updates_per_epoch = (dataset_size // num_workers) // batch_size
-        total_updates = total_epochs * updates_per_epoch
+        updates_per_epoch = (dataset_size // num_workers) // self.batch_size
+        total_updates = self.total_epochs * updates_per_epoch
         
         # Add tracking for updates within the current epoch
         self.updates_per_epoch = updates_per_epoch
@@ -90,6 +96,18 @@ class ParameterServer:
         
         self.round_wait_start = None
 
+        # Network and system profiling
+        self.net_bytes_sent = 0
+        self.net_bytes_received = 0
+        self._cpu_samples = []
+        self._mem_samples = []
+        self._monitor_stop = threading.Event()
+        if psutil is None:
+            logging.getLogger("ParameterServer").warning("psutil not installed; CPU/memory profiling disabled.")
+        else:
+            self._monitor_thread = threading.Thread(target=self._resource_monitor_loop, daemon=True)
+            self._monitor_thread.start()
+
         # Setup logging
         logging.basicConfig(level=logging.INFO)
         self.logger = logging.getLogger("ParameterServer")
@@ -114,7 +132,7 @@ class ParameterServer:
             root="./data", train=False, download=True, transform=transform
         )
         test_loader = torch.utils.data.DataLoader(
-            test_dataset, batch_size=128, shuffle=False, num_workers=2
+            test_dataset, batch_size=self.batch_size, shuffle=False, num_workers=2
         )
         self.logger.info("Test dataset loaded for evaluation.")
         return test_loader
@@ -133,11 +151,86 @@ class ParameterServer:
         val_indices = list(range(0, val_size))
         val_dataset = torch.utils.data.Subset(train_dataset, val_indices)
         val_loader = torch.utils.data.DataLoader(
-            val_dataset, batch_size=128, shuffle=False, num_workers=2
+            val_dataset, batch_size=self.batch_size, shuffle=False, num_workers=2
         )
         self.logger.info(f"Validation dataset loaded with {val_size} samples.")
         return val_loader
 
+
+    def _resource_monitor_loop(self):
+        if psutil is None:
+            return
+        proc = psutil.Process(os.getpid())
+        try:
+            # prime parent and children
+            proc.cpu_percent(None)
+            for c in proc.children(recursive=True):
+                try:
+                    c.cpu_percent(None)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        interval = 1  # puedes subir a 1.0 para más estabilidad
+        while not self._monitor_stop.is_set():
+            try:
+                # bloquea 'interval' para el padre
+                cpu = proc.cpu_percent(interval=interval)
+                mem = proc.memory_info().rss
+                # suma el uso de los hijos
+                for c in proc.children(recursive=True):
+                    try:
+                        cpu += c.cpu_percent(None)
+                        mem += c.memory_info().rss
+                    except Exception:
+                        pass
+                self._cpu_samples.append(cpu)
+                self._mem_samples.append(mem)
+            except Exception:
+                pass
+            self._monitor_stop.wait(interval)
+
+    # --- Added helpers for bytes formatting and CPU/memory summary ---
+    def _human_bytes(self, num_bytes: int) -> str:
+        units = ["B", "KB", "MB", "GB", "TB"]
+        s = float(num_bytes)
+        i = 0
+        while s >= 1024.0 and i < len(units) - 1:
+            s /= 1024.0
+            i += 1
+        return f"{s:.2f}{units[i]}"
+
+    def _summarize_cpu_mem(self):
+        cpu_mode = None
+        cpu_min = cpu_max = None
+        if self._cpu_samples:
+            cpu_min = min(self._cpu_samples)
+            cpu_max = max(self._cpu_samples)
+            bin_size = 5.0  # % por bin
+            # centro del bin: 154.7 -> 155, 151.9 -> 150
+            buckets = Counter(int(round(v / bin_size)) * int(bin_size) for v in self._cpu_samples)
+            cpu_mode = buckets.most_common(1)[0][0]
+        mem_min = mem_max = mem_peak = None
+        mem_mode_mib = None
+        if self._mem_samples:
+            mem_min = min(self._mem_samples)
+            mem_max = max(self._mem_samples)
+            mem_peak = mem_max
+            bin_size_mb = 10
+            mem_mib_samples = [int(round(b / (1024 * 1024))) for b in self._mem_samples]
+            mem_buckets = Counter((m // bin_size_mb) * bin_size_mb for m in mem_mib_samples)
+            if mem_buckets:
+                mem_mode_mib = mem_buckets.most_common(1)[0][0]
+        return {
+            "cpu_mode": cpu_mode,
+            "cpu_min": cpu_min,
+            "cpu_max": cpu_max,
+            "mem_min": mem_min,
+            "mem_max": mem_max,
+            "mem_peak": mem_peak,
+            "mem_mode_mib": mem_mode_mib,
+        }
+    # --- end helpers ---
 
     def start_server(self):
         """Start the parameter server and wait for worker connections"""
@@ -190,6 +283,11 @@ class ParameterServer:
                 t.join()  # Reduce timeout to avoid long waits
 
         finally:
+            # stop monitor before final evaluation/summary
+            if psutil is not None:
+                self._monitor_stop.set()
+                if hasattr(self, "_monitor_thread"):
+                    self._monitor_thread.join(timeout=1.0)
             self.logger.info("Running final model evaluation...")
             # self.evaluate_model(dataset='test')
             self.logger.info("Server shutdown complete.")
@@ -203,7 +301,8 @@ class ParameterServer:
                 message_data = receive_message(client_socket, self.logger)
                 if not message_data:
                     break
-
+                with self.lock:
+                    self.net_bytes_received += len(message_data)
                 message = pickle.loads(message_data)
 
                 # self.logger.info(f"haciendo algo: {message.msg_type}, {message.worker_id}")
@@ -275,6 +374,8 @@ class ParameterServer:
         # Send in parallel to all workers
         threads = []
         for _, worker_socket in list(self.worker_sockets.items()):
+            with self.lock:
+                self.net_bytes_sent += len(message_data)
             t = threading.Thread(target=send_message, args=(worker_socket, message_data))
             t.daemon = True
             t.start()
@@ -351,7 +452,7 @@ class ParameterServer:
         self.profiling['scheduler_step'].append(scheduler_time)
         
         bn_start = time.time()
-        self._aggregate_and_apply_bn_buffers(batch_size_snapshot) 
+        # self._aggregate_and_apply_bn_buffers(batch_size_snapshot) 
         bn_time = time.time() - bn_start
         self.profiling['bn_buffer_aggregation'].append(bn_time)
         
@@ -379,7 +480,7 @@ class ParameterServer:
     @torch.no_grad()
     def _aggregate_and_apply_bn_buffers(self, batch_sizes=None) -> None:
         if not self.batchnorm_buffers_received:
-            self.logger.warning("[BN aggregation] No BN buffers received from workers")
+            # self.logger.warning("[BN aggregation] No BN buffers received from workers")
             return
 
         bs = batch_sizes or getattr(self, "batch_sizes_received", {}) or {}
@@ -472,7 +573,8 @@ class ParameterServer:
 
         message_data = pickle.dumps(message)
         send_message(client_socket, message_data)
-        
+        with self.lock:
+            self.net_bytes_sent += len(message_data)
         serial_time = time.time() - serial_start
         self.profiling['parameter_serialization'].append(serial_time)
 
@@ -619,6 +721,25 @@ class ParameterServer:
             print(f"  Initial accuracy: {first['accuracy']:.2f}% (update {first['version']})")
             print(f"  Final accuracy: {latest['accuracy']:.2f}% (update {latest['version']})")
             print(f"  Accuracy improvement: {latest['accuracy'] - first['accuracy']:.2f}%")
+        
+        # System/Network Summary
+        sys_sum = self._summarize_cpu_mem()
+        print("\nSystem/Network Summary (Server):")
+        if sys_sum["cpu_mode"] is not None:
+            print(f"  CPU usage: mode {sys_sum['cpu_mode']}% | range {sys_sum['cpu_min']:.0f}-{sys_sum['cpu_max']:.0f}%")
+        else:
+            print("  CPU usage: N/A (psutil not installed)")
+        if sys_sum["mem_min"] is not None:
+            mem_mode_str = f"{sys_sum['mem_mode_mib']}MB" if sys_sum.get("mem_mode_mib") is not None else "N/A"
+            print(
+                f"  Memory RSS: mode {mem_mode_str} | "
+                f"range {self._human_bytes(sys_sum['mem_min'])} - {self._human_bytes(sys_sum['mem_max'])} | "
+                f"peak {self._human_bytes(sys_sum['mem_peak'])}"
+            )
+        else:
+            print("  Memory RSS: N/A (psutil not installed)")
+        total_net = self.net_bytes_sent + self.net_bytes_received
+        print(f"  Network: sent {self._human_bytes(self.net_bytes_sent)}, received {self._human_bytes(self.net_bytes_received)}, total {self._human_bytes(total_net)}")
 
 
 # Utility functions for running distributed training

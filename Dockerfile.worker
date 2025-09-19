@@ -9,6 +9,6 @@ WORKDIR /app
 
 COPY . /app
 
-RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
+RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu && pip install psutil
 
-CMD ["sh", "-c", "python main.py --role worker --worker-id ${WORKER_ID:-0} --num-workers 2 --server-host ${SERVER_HOST:-server} --server-port ${SERVER_PORT:-8888}"]
+CMD ["sh", "-c", "python main.py --role worker --worker-id ${WORKER_ID:-0} --num-workers 2 --server-host ${SERVER_HOST:-0.0.0.0} --server-port ${SERVER_PORT:-8888}"]
