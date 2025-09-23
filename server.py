@@ -294,7 +294,7 @@ class ParameterServer:
                 if hasattr(self, "_monitor_thread"):
                     self._monitor_thread.join(timeout=1.0)
             self.logger.info("Running final model evaluation...")
-            # self.evaluate_model(dataset='test')
+            self.evaluate_model(dataset='test')
             self.logger.info("Server shutdown complete.")
 
     def handle_worker(self, client_socket, address):
@@ -457,7 +457,7 @@ class ParameterServer:
         self.profiling['scheduler_step'].append(scheduler_time)
         
         bn_start = time.time()
-        # self._aggregate_and_apply_bn_buffers(batch_size_snapshot) 
+        self._aggregate_and_apply_bn_buffers(batch_size_snapshot) 
         bn_time = time.time() - bn_start
         self.profiling['bn_buffer_aggregation'].append(bn_time)
         

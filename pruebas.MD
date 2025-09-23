@@ -61,6 +61,7 @@
       - Servidor: 12.25GB
       - Worker 0: 6.26GB
       - Worker 1: 6.26GB
+    - Test accuracy: 81.34%
   - [x] Batch size 64
     - Tiempo total: 923.28s
     - CPU (%)
@@ -75,6 +76,7 @@
       - Servidor: 6.13GB
       - Worker 0: 3.13GB
       - Worker 1: 3.13GB
+    - Test accuracy: 78.32%
   - [x] Batch size 128
     - Tiempo total: 870.52s
     - CPU (%)
@@ -89,6 +91,22 @@
       - Servidor: 3.04GB
       - Worker 0: 1.55GB
       - Worker 1: 1.55GB
+    - Test accuracy: 75.37%
+  - [x] Batch size 256
+    - Tiempo total: 843.51
+    - CPU (%)
+      - Servidor: 2%
+      - Worker 0: 182%
+      - Worker 1: 182%
+    - Memoria (RSS)
+      - Servidor: 100MB
+      - Worker 0: 930MB
+      - Worker 1: 930MB
+    - Network (Total por proceso)
+      - Servidor: 1.53GB
+      - Worker 0: 800.83MB
+      - Worker 1: 800.83MB
+  - Test accuracy: 69.32%
   - [x] Batch size 128 (without batchnorm in network)
     - Tiempo total: 817.43s
     - CPU (%)
@@ -104,6 +122,36 @@
       - Worker 0: 1.53GB
       - Worker 1: 1.53GB
 - Épocas: 10
+  - [x] Batch size 32
+    - Tiempo total 1890.22s
+    - CPU (%)
+      - Servidor: 5%
+      - Worker 0: 154%
+      - Worker 1: 156%
+    - Memoria (RSS)
+      - Servidor: 470MB
+      - Worker 0: 510MB
+      - Worker 1: 520MB
+    - Network (Total por proceso)
+      - Servidor: 24.50GB
+      - Worker 0: 12.51GB
+      - Worker 1: 12.51GB
+    - Test accuracy: 85.37%
+  - [x] Batch size 64
+    - Tiempo total 1796.32s
+    - CPU (%)
+      - Servidor: 2%
+      - Worker 0: 166%
+      - Worker 1: 166%
+    - Memoria (RSS)
+      - Servidor: 240MB
+      - Worker 0: 590MB
+      - Worker 1: 580MB
+    - Network (Total por proceso)
+      - Servidor: 12.25GB
+      - Worker 0: 6.26GB
+      - Worker 1: 6.26GB
+    - Test accuracy: 85.07%
   - [x] Batch size 128
     - Tiempo total 1803.34s
     - CPU (%) 
@@ -118,6 +166,22 @@
       - Servidor: 6.13GB
       - Worker 0: 3.13GB
       - Worker 1: 3.13GB
+    - Test accuracy: 83.46%
+  - [x] Batch size 256
+    - Tiempo total 1789.90s
+    - CPU (%)
+      - Servidor: 2%
+      - Worker 0: 155%
+      - Worker 1: 155%
+    - Memoria (RSS)
+      - Servidor: 100MB
+      - Worker 0: 750MB
+      - Worker 1: 750MB
+    - Network (Total por proceso)
+      - Servidor: 3.07GB
+      - Worker 0: 1.56GB
+      - Worker 1: 1.56GB
+    - Test accuracy: 78.48%
 
 ### 2) 3 workers + 1 servidor (CPU)
 - Épocas: 5
@@ -138,6 +202,7 @@
       - Worker 0: 4.17GB
       - Worker 1: 4.17GB
       - Worker 2: 4.17GB
+    - Test accuracy: 78.79%
   - [x] Batch size 64
     - Tiempo total 727.72s
     - CPU (%)
@@ -155,6 +220,7 @@
       - Worker 0: 2.09GB
       - Worker 1: 2.09GB
       - Worker 2: 2.09GB
+    - Test accuracy: 77.24%
   - [x] Batch size 128
     - Tiempo total 753.53s
     - CPU (%) 
@@ -172,6 +238,25 @@
       - Worker 0: 1.05GB
       - Worker 1: 1.05GB
       - Worker 2: 1.05GB
+    - Test accuracy: 69.33%
+  - [x] Batch size 256
+    - Tiempo total 737.35s
+    - CPU (%)
+      - Servidor: 5%
+      - Worker 0: 174%
+      - Worker 1: 174%
+      - Worker 2: 173%
+    - Memoria (RSS)
+      - Servidor: 110MB
+      - Worker 0: 780MB
+      - Worker 1: 780MB
+      - Worker 2: 780MB
+    - Network (Total por proceso)
+      - Servidor: 1.54GB
+      - Worker 0: 536.92MB
+      - Worker 1: 536.92MB
+      - Worker 2: 536.92MB
+    - Test accuracy: 63.91%
   - [x] Batch size 128 (without batchnorm in network)
     - Tiempo total 750.78s
     - CPU (%)
@@ -190,6 +275,40 @@
       - Worker 1: 1.03GB
       - Worker 2: 1.03GB
 - Épocas: 10
+  - [x] Batch size 32
+    - Tiempo total 1550.28s
+    - CPU (%)
+      - Servidor: 5%
+      - Worker 0: 148%
+      - Worker 1: 150%
+      - Worker 2: 150%
+    - Memoria (RSS)
+      - Servidor: 230MB
+      - Worker 0: 460MB
+      - Worker 1: 460MB
+      - Worker 2: 460MB
+    - Network (Total por proceso)
+      - Servidor: 24.48GB
+      - Worker 0: 8.34GB
+      - Worker 1: 8.34GB
+      - Worker 2: 8.34GB
+  - [x] Batch size 64
+    - Tiempo total 1522.21s
+    - CPU (%)
+      - Servidor: 5%
+      - Worker 0: 168%
+      - Worker 1: 168%
+      - Worker 2: 166%
+    - Memoria (RSS)
+      - Servidor: 230MB
+      - Worker 0: 540MB
+      - Worker 1: 440MB
+      - Worker 2: 540MB
+    - Network (Total por proceso)
+      - Servidor: 12.27GB
+      - Worker 0: 4.17GB
+      - Worker 1: 4.17GB
+      - Worker 2: 4.17GB
   - [x] Batch size 128
     - Tiempo total 1619.06s
     - CPU (%)
@@ -207,6 +326,24 @@
       - Worker 0: 2.10GB
       - Worker 1: 2.10GB
       - Worker 2: 2.10GB
+  - [x] Batch size 256
+    - Tiempo total 1463.49s
+    - CPU (%)
+      - Servidor: 2%
+      - Worker 0: 177%
+      - Worker 1: 177%
+      - Worker 2: 176%
+    - Memoria (RSS)
+      - Servidor: 110MB
+      - Worker 0: 930MB
+      - Worker 1: 930MB
+      - Worker 2: 940MB
+    - Network (Total por proceso)
+      - Servidor: 3.08GB
+      - Worker 0: 1.05GB
+      - Worker 1: 1.05GB
+      - Worker 2: 1.05GB
+    - Test accuracy: 76.49%
 
 ### 3) 4 workers + 1 servidor (CPU)
 - Épocas: 5
@@ -270,6 +407,47 @@
       - Worker 1: 800.83MB
       - Worker 2: 800.83MB
       - Worker 3: 800.83MB
+  - [x] Batch size 256
+    - Tiempo total 685.00s
+    - CPU (%)
+      - Servidor: 2%
+      - Worker 0: 164%
+      - Worker 1: 164%
+      - Worker 2: 164%
+      - Worker 3: 164%
+    - Memoria (RSS)
+      - Servidor: 110MB
+      - Worker 0: 780MB
+      - Worker 1: 780MB
+      - Worker 2: 780MB
+      - Worker 3: 780MB
+    - Network (Total por proceso)
+      - Servidor: 1.54GB
+      - Worker 0: 400.41MB
+      - Worker 1: 400.41MB
+      - Worker 2: 400.41MB
+      - Worker 3: 400.41MB
+    - Test accuracy: 59.39%
+  - [x] Batch size 128 (without batchnorm in network)
+    - Tiempo total 624.79s
+    - CPU (%)
+      - Servidor: 2%
+      - Worker 0: 164%
+      - Worker 1: 164%
+      - Worker 2: 164%
+      - Worker 3: 164%
+    - Memoria (RSS)
+      - Servidor: 110MB
+      - Worker 0: 610MB
+      - Worker 1: 610MB
+      - Worker 2: 600MB
+      - Worker 3: 610MB
+    - Network (Total por proceso)
+      - Servidor: 3.07GB
+      - Worker 0: 783.78MB
+      - Worker 1: 783.78MB
+      - Worker 2: 783.78MB
+      - Worker 3: 783.78MB
   - [x] Batch size 128 (without batchnorm in network)
     - Tiempo total 624.79s
     - CPU (%)
@@ -311,26 +489,87 @@
       - Worker 2: 783.78MB
       - Worker 3: 783.78MB
 - Épocas: 10
+  - [x] Batch size 32
+    - Tiempo total 1375.95s
+    - CPU (%)
+      - Servidor: 5%
+      - Worker 0: 142%
+      - Worker 1: 142%
+      - Worker 2: 143%
+      - Worker 3: 142%
+    - Memoria (RSS)
+      - Servidor: 250MB
+      - Worker 0: 470MB
+      - Worker 1: 360MB
+      - Worker 2: 490MB
+      - Worker 3: 500MB
+    - Network (Total por proceso)
+      - Servidor: 24.50GB
+      - Worker 0: 6.26GB
+      - Worker 1: 6.26GB
+      - Worker 2: 6.26GB
+      - Worker 3: 6.26GB
+  - [x] Batch size 64
+    - Tiempo total 1378.52s
+    - CPU (%)
+      - Servidor: 2%
+      - Worker 0: 144%
+      - Worker 1: 144%
+      - Worker 2: 144%
+      - Worker 3: 144%
+    - Memoria (RSS)
+      - Servidor: 250MB
+      - Worker 0: 560MB
+      - Worker 1: 550MB
+      - Worker 2: 550MB
+      - Worker 3: 560MB
+    - Network (Total por proceso)
+      - Servidor: 12.25GB
+      - Worker 0: 3.13GB
+      - Worker 1: 3.13GB
+      - Worker 2: 3.13GB
+      - Worker 3: 3.13GB
   - [x] Batch size 128
-    - Tiempo total 1454.73s
+    - Tiempo total 1308.51s
     - CPU (%)
       - Servidor: 2
-      - Worker 0: 150
-      - Worker 1: 150
-      - Worker 2: 150
-      - Worker 3: 150
+      - Worker 0: 164%
+      - Worker 1: 164%
+      - Worker 2: 164%
+      - Worker 3: 162%
     - Memoria (RSS)
-      - Servidor: 120MB
-      - Worker 0: 460MB
-      - Worker 1: 460MB
-      - Worker 2: 460MB
-      - Worker 3: 580MB
+      - Servidor: 240MB
+      - Worker 0: 620MB
+      - Worker 1: 620MB
+      - Worker 2: 610MB
+      - Worker 3: 620MB
     - Network (Total por proceso)
       - Servidor: 6.13GB
       - Worker 0: 1.56GB
       - Worker 1: 1.56GB
       - Worker 2: 1.56GB
       - Worker 3: 1.56GB
+  - [x] Batch size 256
+    - Tiempo total 1350.78s
+    - CPU (%)
+      - Servidor: 2%
+      - Worker 0: 177%
+      - Worker 1: 177%
+      - Worker 2: 177%
+      - Worker 3: 177%
+    - Memoria (RSS)
+      - Servidor: 120MB
+      - Worker 0: 770MB
+      - Worker 1: 770MB
+      - Worker 2: 770MB
+      - Worker 3: 770MB
+    - Network (Total por proceso)
+      - Servidor: 3.07GB
+      - Worker 0: 800.83MB
+      - Worker 1: 800.83MB
+      - Worker 2: 800.83MB
+      - Worker 3: 800.83MB
+    - Test accuracy: 72.08%
 
 ### 4) Versión centralizada (CPU)
 - Épocas: 5

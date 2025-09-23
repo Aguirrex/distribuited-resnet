@@ -309,7 +309,7 @@ class DistributedWorker:
         batch_size: int,
     ):
         flat = self._flatten_grads_cpu()
-        # bn_buffers = self.get_batchnorm_buffers()
+        bn_buffers = self.get_batchnorm_buffers()
 
         send_start = time.time()
         message = DistributedMessage(
@@ -320,7 +320,7 @@ class DistributedWorker:
                 "numel": int(flat.numel()),
                 "dtype": "float32",
                 "batch_size": int(batch_size),
-                # "batchnorm_buffers": bn_buffers,
+                "batchnorm_buffers": bn_buffers,
             },
         )
         msg_data = pickle.dumps(message, protocol=pickle.HIGHEST_PROTOCOL)
