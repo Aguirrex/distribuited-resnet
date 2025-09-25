@@ -40,9 +40,9 @@ train, val = torch.utils.data.random_split(train_cifar_10, [45000, 5000])
 # loaders
 # TODO try different batch_size and different num_workers
 
-train_loader = torch.utils.data.DataLoader(train, batch_size=128, shuffle=True, num_workers=2)
-val_loader = torch.utils.data.DataLoader(val, batch_size=128, shuffle=False, num_workers=2)
-test_loader = torch.utils.data.DataLoader(test_cifar_10, batch_size=128, shuffle=False, num_workers=2)
+train_loader = torch.utils.data.DataLoader(train, batch_size=64, shuffle=True, num_workers=2)
+val_loader = torch.utils.data.DataLoader(val, batch_size=64, shuffle=False, num_workers=2)
+test_loader = torch.utils.data.DataLoader(test_cifar_10, batch_size=64, shuffle=False, num_workers=2)
 
 # device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
 device = "cpu"
