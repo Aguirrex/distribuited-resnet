@@ -8,4 +8,8 @@ wheels/
 
 # Virtual environments
 .venv
-data
+# Ignore dataset directory and large archives
+/data/
+data/
+# general large archives
+*.tar.gz
